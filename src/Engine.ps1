@@ -79,7 +79,9 @@ function Get-PSDKDefaultConfig {
             RetentionDays = 30
         }
         Reports = [pscustomobject]@{
-            Path = ''
+            Enabled = $false
+            Format  = 'Html'
+            Path    = ''
         }
         Checks = [pscustomobject]@{
             DiskHealth = [pscustomobject]@{
@@ -399,16 +401,30 @@ function Get-PSDKCheckDefinition {
 function Invoke-PSDKCheck {
     <#
     .SYNOPSIS
-        Runs all enabled PSDiagKit checks and returns their results.
+        Runs all enabled PSDiagKit checks, logs results, optionally exports
+        a report, and alerts configured notifiers.
     .DESCRIPTION
-        Entry point for manual and scheduled runs. Logging, reports, and
-        notifications are layered on in later milestones; v0.1 returns results.
+        Entry point for manual and scheduled runs. Pipeline per run:
+        checks -> JSON-lines log (plus retention prune) -> report -> alert.
+        The report step runs only when Reports.Enabled is true in config
+        or -Report is given for a one-off export. The alert step is
+        delegated to Send-PSDKAlert, which sends only when at least one
+        check is Warn or Fail (unless -ForceAlert). Side effects are the
+        log file, the report files, and any notifications; the check
+        results are returned to the caller.
+    .EXAMPLE
+        Invoke-PSDKCheck
+    .EXAMPLE
+        Invoke-PSDKCheck -ConfigPath 'D:\psdiagkit\config.json' -Report -ForceAlert
     #>
     [CmdletBinding()]
     [OutputType([object[]])]
     param(
         [string]$ConfigPath = '',
-        [pscustomobject]$Config
+        [pscustomobject]$Config,
+        [switch]$Report,
+        [switch]$ForceAlert,
+        [string]$AlertTitle = ''
     )
 
     if ($null -eq $Config) {
@@ -421,5 +437,51 @@ function Invoke-PSDKCheck {
         return ,@()
     }
 
-    return ,(Invoke-PSDKCheckRun -CheckDefinition $definition -Config $Config)
+    $results = @(Invoke-PSDKCheckRun -CheckDefinition $definition -Config $Config)
+
+    # Step 2: JSON-lines log plus retention prune. Logging is unconditional:
+    # a monitoring run without a history is of little use. A broken log
+    # path warns but never blocks the report and alert steps.
+    try {
+        $null = Write-PSDKLog -Results $results -Config $Config
+        $null = Update-PSDKLogRetention -Config $Config
+    }
+    catch {
+        Write-Warning "PSDiagKit: logging failed: $($_.Exception.Message)"
+    }
+
+    # Step 3: report (opt-in via config, or -Report for a one-off export).
+    $reportEnabled = $Report.IsPresent
+    $reportFormat = 'Html'
+    $reportsProp = $Config.PSObject.Properties['Reports']
+    if ($null -ne $reportsProp -and $null -ne $reportsProp.Value) {
+        $reportsConfig = $reportsProp.Value
+        if (($reportsConfig -is [pscustomobject]) -and $reportsConfig.PSObject.Properties['Enabled'] -and $reportsConfig.Enabled) {
+            $reportEnabled = $true
+        }
+        if ($reportsConfig -is [pscustomobject]) {
+            $formatProp = $reportsConfig.PSObject.Properties['Format']
+            if ($null -ne $formatProp -and $formatProp.Value) { $reportFormat = [string]$formatProp.Value }
+        }
+    }
+    if ($reportEnabled -and @($results).Count -gt 0) {
+        if ($reportFormat -notin @('Html', 'Markdown', 'Both')) {
+            Write-Warning "PSDiagKit: unknown Reports.Format '$reportFormat'; using 'Html'."
+            $reportFormat = 'Html'
+        }
+        # A report failure (bad path, full disk) warns but never blocks
+        # the alert step, so an unattended run keeps its notification.
+        try {
+            $null = Export-PSDKReport -Results $results -Config $Config -Format $reportFormat
+        }
+        catch {
+            Write-Warning "PSDiagKit: report export failed: $($_.Exception.Message)"
+        }
+    }
+
+    # Step 4: alert. Send-PSDKAlert applies the Warn/Fail gate itself and
+    # never throws, so a broken notifier cannot break the run.
+    $null = Send-PSDKAlert -Results $results -Config $Config -Title $AlertTitle -Force:$ForceAlert
+
+    return ,$results
 }

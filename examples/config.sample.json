@@ -5,6 +5,8 @@
     "RetentionDays": 30
   },
   "Reports": {
+    "Enabled": false,
+    "Format": "Html",
     "Path": ""
   },
   "Checks": {
