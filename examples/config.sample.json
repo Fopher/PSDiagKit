@@ -8,21 +8,32 @@
     "Path": ""
   },
   "Checks": {
-    "DiskHealth": { "Enabled": true },
+    "DiskHealth": {
+      "Enabled": true,
+      "FreeSpaceWarnPercent": 15,
+      "FreeSpaceCritPercent": 5,
+      "FreeSpaceWarnGB": 5,
+      "FreeSpaceCritGB": 2,
+      "ExcludedDrives": []
+    },
     "Services": {
       "Enabled": true,
-      "Services": []
+      "Services": [
+        { "Name": "wuauserv", "StartType": "Manual" }
+      ]
     },
     "EventLog": {
       "Enabled": true,
       "Logs": ["System", "Application"],
       "WindowHours": 24,
-      "MaxErrors": 0
+      "MaxErrors": 0,
+      "IgnoreEventIds": []
     },
     "Network": {
       "Enabled": true,
       "PingTargets": [],
-      "DnsNames": []
+      "DnsNames": [],
+      "PingTimeoutMs": 3000
     },
     "Uptime": {
       "Enabled": true,

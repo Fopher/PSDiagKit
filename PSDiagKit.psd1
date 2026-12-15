@@ -22,6 +22,11 @@
         'ConvertTo-PSDKHtml'
         'Export-PSDKReport'
         'Send-PSDKAlert'
+        'Test-PSDKDiskHealth'
+        'Test-PSDKEventLog'
+        'Test-PSDKNetwork'
+        'Test-PSDKServices'
+        'Test-PSDKUptime'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

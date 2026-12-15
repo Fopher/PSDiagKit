@@ -235,12 +235,15 @@ Describe 'Get-PSDKCheckDefinition and Invoke-PSDKCheck' {
 
     It 'maps a missing check function to a Skip result' {
         $c = Get-PSDKDefaultConfig
-        foreach ($p in @('DiskHealth', 'Services', 'EventLog', 'Network')) { $c.Checks.$p.Enabled = $false }
+        # Use a config section with no matching function: built-in checks
+        # (Test-PSDKUptime etc.) now ship with the module, so a fake section
+        # name is needed to exercise the Missing: sentinel path.
+        $c.Checks | Add-Member -NotePropertyName 'Bogus' -NotePropertyValue ([pscustomobject]@{ Enabled = $true })
         $def = Get-PSDKCheckDefinition -Config $c
-        $def.ContainsKey('Uptime') | Should -BeTrue
-        $results = Invoke-PSDKCheckRun -CheckDefinition $def -Config $c
+        $def['Bogus'] | Should -Be 'Missing:Test-PSDKBogus'
+        $results = Invoke-PSDKCheckRun -CheckDefinition @{ Bogus = $def['Bogus'] } -Config $c
         $results[0].Status | Should -Be 'Skip'
-        $results[0].Message | Should -Match 'Test-PSDKUptime'
+        $results[0].Message | Should -Match 'Test-PSDKBogus'
     }
 
     It 'warns and returns empty when no checks are enabled' {

@@ -82,18 +82,27 @@ function Get-PSDKDefaultConfig {
             Path = ''
         }
         Checks = [pscustomobject]@{
-            DiskHealth = [pscustomobject]@{ Enabled = $true }
+            DiskHealth = [pscustomobject]@{
+                Enabled              = $true
+                FreeSpaceWarnPercent = 15
+                FreeSpaceCritPercent = 5
+                FreeSpaceWarnGB      = 5
+                FreeSpaceCritGB      = 2
+                ExcludedDrives       = @()
+            }
             Services   = [pscustomobject]@{ Enabled = $true; Services = @() }
             EventLog   = [pscustomobject]@{
-                Enabled     = $true
-                Logs        = @('System', 'Application')
-                WindowHours = 24
-                MaxErrors   = 0
+                Enabled        = $true
+                Logs           = @('System', 'Application')
+                WindowHours    = 24
+                MaxErrors      = 0
+                IgnoreEventIds = @()
             }
             Network     = [pscustomobject]@{
-                Enabled     = $true
-                PingTargets = @()
-                DnsNames    = @()
+                Enabled       = $true
+                PingTargets   = @()
+                DnsNames      = @()
+                PingTimeoutMs = 3000
             }
             Uptime      = [pscustomobject]@{
                 Enabled                  = $true
@@ -268,6 +277,55 @@ function Invoke-PSDKCheckRun {
     }
 
     return ,$results
+}
+
+function script:Get-PSDKCheckSection {
+    <#
+    .SYNOPSIS
+        Returns the config section for a built-in check, or an empty object.
+    .DESCRIPTION
+        Built-in checks receive the full merged config and read their own
+        section. This helper keeps that defensive: a missing or malformed
+        section yields an empty pscustomobject so callers fall back to their
+        own defaults instead of throwing.
+    #>
+    [OutputType([pscustomobject])]
+    param(
+        $Config,
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    if ($null -ne $Config) {
+        $checksProp = $Config.PSObject.Properties['Checks']
+        if ($null -ne $checksProp -and $null -ne $checksProp.Value) {
+            $sectionProp = $checksProp.Value.PSObject.Properties[$Name]
+            if ($null -ne $sectionProp -and $sectionProp.Value -is [pscustomobject]) {
+                return $sectionProp.Value
+            }
+        }
+    }
+    return [pscustomobject]@{}
+}
+
+function script:Get-PSDKSectionValue {
+    <#
+    .SYNOPSIS
+        Reads one property from a check section with a default fallback.
+    .DESCRIPTION
+        Guards against missing keys, null values, and wrong-typed values
+        coming from hand-edited JSON. Returns $Default when the key is absent
+        or the value is null; type coercion is left to the caller.
+    #>
+    param(
+        [pscustomobject]$Section,
+        [Parameter(Mandatory)][string]$Name,
+        $Default = $null
+    )
+
+    if ($null -eq $Section) { return $Default }
+    $prop = $Section.PSObject.Properties[$Name]
+    if ($null -eq $prop -or $null -eq $prop.Value) { return $Default }
+    return $prop.Value
 }
 
 function Get-PSDKCheckDefinition {

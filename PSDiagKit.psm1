@@ -28,4 +28,9 @@ Export-ModuleMember -Function @(
     'ConvertTo-PSDKHtml'
     'Export-PSDKReport'
     'Send-PSDKAlert'
+    'Test-PSDKDiskHealth'
+    'Test-PSDKEventLog'
+    'Test-PSDKNetwork'
+    'Test-PSDKServices'
+    'Test-PSDKUptime'
 )
