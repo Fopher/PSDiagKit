@@ -109,7 +109,7 @@ New-PSDKCheckResult -Name 'Trivial' -Status 'Pass' -Message 'ok'
         $warnings = $null
         $results = Invoke-PSDKCheck -Config $cfg -WarningVariable warnings
         $warnings | Should -Not -BeNullOrEmpty
-        @($results).Count | Should -Be 0
+        $results | Should -BeNullOrEmpty
         Should -Not -Invoke Write-PSDKLog -ModuleName PSDiagKit
     }
 }

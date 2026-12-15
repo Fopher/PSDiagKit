@@ -174,8 +174,10 @@ Describe 'Invoke-PSDKCheckRun' {
             Alpha = { param($Config) New-PSDKCheckResult -Name 'Alpha' -Status 'Pass' -Message 'ok' }
         }
         $results = Invoke-PSDKCheckRun -CheckDefinition $def -Config $script:Cfg
-        $results.Count | Should -Be 1
-        $results[0].Status | Should -Be 'Pass'
+        # Wrap in @(): a single result arrives as a scalar, and Windows
+        # PowerShell 5.1 does not synthesize .Count on scalars.
+        @($results).Count | Should -Be 1
+        @($results)[0].Status | Should -Be 'Pass'
     }
 
     It 'isolates a throwing check and continues the run' {
@@ -218,9 +220,9 @@ Describe 'Invoke-PSDKCheckRun' {
         $results[0].Name | Should -Be 'Slow'
     }
 
-    It 'returns an empty array for an empty definition' {
+    It 'returns nothing for an empty definition' {
         $results = Invoke-PSDKCheckRun -CheckDefinition @{} -Config $script:Cfg
-        @($results).Count | Should -Be 0
+        $results | Should -BeNullOrEmpty
     }
 }
 
@@ -255,7 +257,7 @@ Describe 'Get-PSDKCheckDefinition and Invoke-PSDKCheck' {
         $warnings = $null
         $results = Invoke-PSDKCheck -Config $c -WarningVariable warnings
         $warnings | Should -Not -BeNullOrEmpty
-        @($results).Count | Should -Be 0
+        $results | Should -BeNullOrEmpty
     }
 
     It 'accepts a config file path' {
@@ -263,9 +265,78 @@ Describe 'Get-PSDKCheckDefinition and Invoke-PSDKCheck' {
         $cfgObj = [pscustomobject]@{
             ChecksPath = (Join-Path $TestDrive 'no-custom-checks')
             Checks     = [pscustomobject]@{ Uptime = [pscustomobject]@{ Enabled = $false } }
+            # Pin the log directory inside TestDrive: a full pipeline run
+            # logs unconditionally, and the default path would write into
+            # the real %LOCALAPPDATA%\PSDiagKit\logs.
+            Logs       = [pscustomobject]@{ Path = (Join-Path $TestDrive 'cfgpath-logs') }
         }
         $cfgObj | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cfgPath -Encoding ASCII
         $results = Invoke-PSDKCheck -ConfigPath $cfgPath -WarningVariable warnings 3>$null
         @($results).Count | Should -BeGreaterThan 0
+        Test-Path -LiteralPath (Join-Path $TestDrive 'cfgpath-logs') | Should -BeTrue
+    }
+}
+
+Describe 'Regression: flat result contract (double-wrap guard)' {
+    # Guard against the historical comma-return bug: Invoke-PSDKCheckRun
+    # used to return ,$results, so every consumer that wrapped the call in
+    # @() collected ONE element holding the whole array. Symptoms: reports
+    # collapsed into a single row, the JSONL log gained one array line per
+    # run instead of one object per result, and the alert gate never saw
+    # Warn/Fail. Results must flow as one object per check.
+    BeforeAll {
+        $script:RegCfg = Get-PSDKDefaultConfig
+    }
+
+    It 'emits one result per check so callers collect a flat array with @()' {
+        $def = @{
+            Alpha = { param($Config) New-PSDKCheckResult -Name 'Alpha' -Status 'Pass' -Message 'ok' }
+            Bravo = { param($Config) New-PSDKCheckResult -Name 'Bravo' -Status 'Warn' -Message 'careful' }
+        }
+        $collected = @(Invoke-PSDKCheckRun -CheckDefinition $def -Config $script:RegCfg)
+        $collected.Count | Should -Be 2
+        @($collected | Where-Object { $_ -is [array] }).Count | Should -Be 0
+        $collected[0].Name | Should -Be 'Alpha'
+        $collected[1].Name | Should -Be 'Bravo'
+    }
+
+    It 'writes exactly one JSON object line per result (JSONL contract)' {
+        $logDir = Join-Path $TestDrive 'reglog'
+        $def = @{
+            Alpha   = { param($Config) New-PSDKCheckResult -Name 'Alpha' -Status 'Pass' }
+            Bravo   = { param($Config) New-PSDKCheckResult -Name 'Bravo' -Status 'Fail' -Message 'boom' }
+            Charlie = { param($Config) New-PSDKCheckResult -Name 'Charlie' -Status 'Skip' }
+        }
+        $results = @(Invoke-PSDKCheckRun -CheckDefinition $def -Config $script:RegCfg)
+        $null = Write-PSDKLog -Results $results -LogDirectory $logDir
+        $day = [datetime]::UtcNow.ToString('yyyyMMdd', [System.Globalization.CultureInfo]::InvariantCulture)
+        $lines = @(Get-Content -LiteralPath (Join-Path $logDir "psdk-$day.jsonl"))
+        $lines.Count | Should -Be 3
+        foreach ($line in $lines) {
+            $obj = $line | ConvertFrom-Json
+            # A JSONL line must be a single object, never an array of results.
+            @($obj).Count | Should -Be 1
+            $obj.Name | Should -Not -BeNullOrEmpty
+        }
+    }
+
+    It 'Invoke-PSDKCheck returns flat results and logs one line per check end to end' {
+        $dir = Join-Path $TestDrive 'reg-checks'
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'Alpha.ps1') -Encoding ASCII -Value "New-PSDKCheckResult -Name 'Alpha' -Status 'Pass' -Message 'ok'"
+        Set-Content -LiteralPath (Join-Path $dir 'Bravo.ps1') -Encoding ASCII -Value "New-PSDKCheckResult -Name 'Bravo' -Status 'Warn' -Message 'careful'"
+        Set-Content -LiteralPath (Join-Path $dir 'Charlie.ps1') -Encoding ASCII -Value "New-PSDKCheckResult -Name 'Charlie' -Status 'Skip' -Message 'skipped'"
+        $cfg = Get-PSDKDefaultConfig
+        $cfg.ChecksPath = $dir
+        foreach ($prop in @($cfg.Checks.PSObject.Properties)) { $cfg.Checks.($prop.Name).Enabled = $false }
+        $cfg.Logs.Path = Join-Path $TestDrive 'reg-e2e-logs'
+
+        $results = @(Invoke-PSDKCheck -Config $cfg)
+        $results.Count | Should -Be 3
+        @($results | Where-Object { $_ -is [array] }).Count | Should -Be 0
+
+        $day = [datetime]::UtcNow.ToString('yyyyMMdd', [System.Globalization.CultureInfo]::InvariantCulture)
+        $lines = @(Get-Content -LiteralPath (Join-Path $cfg.Logs.Path "psdk-$day.jsonl"))
+        $lines.Count | Should -Be 3
     }
 }

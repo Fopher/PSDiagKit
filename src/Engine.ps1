@@ -226,6 +226,7 @@ function Invoke-PSDKCheckRun {
         Each scriptblock receives -Config and must return a CheckResult
         (see New-PSDKCheckResult). A check that throws becomes a Fail result;
         a check returning nothing becomes a Skip result. The run continues either way.
+        Results are emitted one per check; wrap the call in @() to collect them.
         A definition value may also be the string 'Missing:<FunctionName>', which
         produces a Skip result without invoking anything (used when a check
         function is not loaded).
@@ -287,7 +288,10 @@ function Invoke-PSDKCheckRun {
         }
     }
 
-    return ,$results
+    # Emit one result object per check (natural pipeline enumeration).
+    # Do NOT comma-wrap here: callers normalize with @(), and @(function
+    # output) double-wraps a comma-returned array into a single element.
+    return $results
 }
 
 function script:Get-PSDKCheckSection {
@@ -411,7 +415,8 @@ function Invoke-PSDKCheck {
         delegated to Send-PSDKAlert, which sends only when at least one
         check is Warn or Fail (unless -ForceAlert). Side effects are the
         log file, the report files, and any notifications; the check
-        results are returned to the caller.
+        results are returned to the caller (one result object per check;
+        wrap the call in @() to collect them).
     .EXAMPLE
         Invoke-PSDKCheck
     .EXAMPLE
@@ -434,7 +439,7 @@ function Invoke-PSDKCheck {
     $definition = Get-PSDKCheckDefinition -Config $Config
     if ($definition.Count -eq 0) {
         Write-Warning 'PSDiagKit: no enabled checks found in configuration.'
-        return ,@()
+        return
     }
 
     $results = @(Invoke-PSDKCheckRun -CheckDefinition $definition -Config $Config)
@@ -483,5 +488,5 @@ function Invoke-PSDKCheck {
     # never throws, so a broken notifier cannot break the run.
     $null = Send-PSDKAlert -Results $results -Config $Config -Title $AlertTitle -Force:$ForceAlert
 
-    return ,$results
+    return $results
 }
