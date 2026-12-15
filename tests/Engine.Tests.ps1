@@ -15,10 +15,29 @@ Describe 'Zero-config default path' {
         $env:LOCALAPPDATA = $script:SavedLocalAppData
     }
 
-    It 'Resolve-PSDKDefaultPath accepts an empty child and returns the root' {
+    It 'Resolve-PSDKDefaultPath returns the PSDiagKit app root for an empty child' {
         { Resolve-PSDKDefaultPath -DefaultChild '' } | Should -Not -Throw
         $p = Resolve-PSDKDefaultPath -DefaultChild ''
-        $p.TrimEnd('\') | Should -Be $TestDrive
+        $p.TrimEnd('\') | Should -Be (Join-Path $TestDrive 'PSDiagKit')
+    }
+
+    It 'Resolve-PSDKDefaultPath nests children under the app root' {
+        $p = Resolve-PSDKDefaultPath -DefaultChild 'logs'
+        $p | Should -Be (Join-Path $TestDrive 'PSDiagKit\logs')
+    }
+
+    It 'falls back to USERPROFILE when LOCALAPPDATA is missing' {
+        $script:SavedUserProfile = $env:USERPROFILE
+        $env:USERPROFILE = $TestDrive
+        $env:LOCALAPPDATA = ''
+        try {
+            $p = Resolve-PSDKDefaultPath -DefaultChild 'logs'
+            $p | Should -Be (Join-Path $TestDrive 'PSDiagKit\logs')
+        }
+        finally {
+            $env:LOCALAPPDATA = $script:SavedLocalAppData
+            $env:USERPROFILE = $script:SavedUserProfile
+        }
     }
 
     It 'Set-PSDKConfig with no arguments returns defaults without throwing' {

@@ -16,6 +16,11 @@
         'Get-PSDKCheckDefinition'
         'Invoke-PSDKCheck'
         'Resolve-PSDKDefaultPath'
+        'Write-PSDKLog'
+        'Update-PSDKLogRetention'
+        'ConvertTo-PSDKMarkdown'
+        'ConvertTo-PSDKHtml'
+        'Export-PSDKReport'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

@@ -38,6 +38,11 @@ function Resolve-PSDKDefaultPath {
     <#
     .SYNOPSIS
         Resolves a PSDiagKit data folder under the local application data directory.
+    .DESCRIPTION
+        All default paths live under %LOCALAPPDATA%\PSDiagKit (or
+        %USERPROFILE%\PSDiagKit when LOCALAPPDATA is unavailable) to avoid
+        collisions with other applications. An empty $DefaultChild returns
+        the app root itself.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -49,9 +54,13 @@ function Resolve-PSDKDefaultPath {
     if ($Override) { return $Override }
 
     $root = $env:LOCALAPPDATA
-    if (-not $root) { $root = Join-Path $env:USERPROFILE '.PSDiagKit' }
-    if ([string]::IsNullOrEmpty($DefaultChild)) { return $root }
-    return (Join-Path $root $DefaultChild)
+    if (-not $root) { $root = $env:USERPROFILE }
+    if (-not $root) {
+        throw 'Cannot resolve PSDiagKit default paths: neither LOCALAPPDATA nor USERPROFILE is set.'
+    }
+    $appRoot = Join-Path $root 'PSDiagKit'
+    if ([string]::IsNullOrEmpty($DefaultChild)) { return $appRoot }
+    return (Join-Path $appRoot $DefaultChild)
 }
 
 function Get-PSDKDefaultConfig {
@@ -171,7 +180,7 @@ function Set-PSDKConfig {
     }
 
     if (-not $Path) {
-        $Path = Join-Path (Resolve-PSDKDefaultPath -DefaultChild 'PSDiagKit') 'config.json'
+        $Path = Join-Path (Resolve-PSDKDefaultPath -DefaultChild '') 'config.json'
     }
     if (-not (Test-Path -LiteralPath $Path)) {
         return $defaults
