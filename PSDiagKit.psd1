@@ -21,6 +21,7 @@
         'ConvertTo-PSDKMarkdown'
         'ConvertTo-PSDKHtml'
         'Export-PSDKReport'
+        'Send-PSDKAlert'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

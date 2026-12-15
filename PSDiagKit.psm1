@@ -27,4 +27,5 @@ Export-ModuleMember -Function @(
     'ConvertTo-PSDKMarkdown'
     'ConvertTo-PSDKHtml'
     'Export-PSDKReport'
+    'Send-PSDKAlert'
 )

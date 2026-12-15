@@ -36,11 +36,13 @@
       "Server": "https://ntfy.example.com",
       "Topic": "my-alerts",
       "TokenFile": "",
-      "Priority": 3
+      "Priority": 3,
+      "Click": ""
     },
     {
       "Type": "webhook",
-      "Url": "https://hooks.example.com/CHANGE-ME"
+      "Url": "https://hooks.example.com/CHANGE-ME",
+      "TokenFile": ""
     }
   ]
 }
