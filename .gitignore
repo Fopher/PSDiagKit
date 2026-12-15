@@ -1,0 +1,13 @@
+# Runtime artifacts - never commit
+config.json
+*.local.json
+logs/
+reports/
+secrets/
+TestResults.xml
+pester-tests.xml
+*.log
+
+# OS / editor noise
+Thumbs.db
+Desktop.ini

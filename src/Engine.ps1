@@ -1,0 +1,329 @@
+# PSDiagKit engine core: result model, config handling, check runner.
+# Baseline: Windows PowerShell 5.1 compatible, pure ASCII.
+
+$script:PSDKStatuses = @('Pass', 'Warn', 'Fail', 'Skip')
+
+function New-PSDKCheckResult {
+    <#
+    .SYNOPSIS
+        Creates a standardized check result object.
+    .DESCRIPTION
+        All PSDiagKit checks return objects from this factory so reports,
+        logs, and notifiers can rely on a stable shape.
+        Note: when a result flows through Invoke-PSDKCheckRun, the runner
+        overwrites DurationMs with the measured wall-clock time of the
+        invocation; the factory parameter matters only for standalone use.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][ValidateSet('Pass', 'Warn', 'Fail', 'Skip')][string]$Status,
+        [string]$Message = '',
+        $Details = $null,
+        [double]$DurationMs = 0
+    )
+
+    [pscustomobject]@{
+        Name        = $Name
+        Status      = $Status
+        Message     = $Message
+        Details     = $Details
+        DurationMs  = [math]::Round($DurationMs, 1)
+        TimestampUtc = [datetime]::UtcNow
+    }
+}
+
+function Resolve-PSDKDefaultPath {
+    <#
+    .SYNOPSIS
+        Resolves a PSDiagKit data folder under the local application data directory.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$DefaultChild,
+        [string]$Override = ''
+    )
+
+    if ($Override) { return $Override }
+
+    $root = $env:LOCALAPPDATA
+    if (-not $root) { $root = Join-Path $env:USERPROFILE '.PSDiagKit' }
+    if ([string]::IsNullOrEmpty($DefaultChild)) { return $root }
+    return (Join-Path $root $DefaultChild)
+}
+
+function Get-PSDKDefaultConfig {
+    <#
+    .SYNOPSIS
+        Returns the built-in default configuration. A zero-config run uses these values.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param()
+
+    [pscustomobject]@{
+        ChecksPath = ''
+        Logs = [pscustomobject]@{
+            Path          = ''
+            RetentionDays = 30
+        }
+        Reports = [pscustomobject]@{
+            Path = ''
+        }
+        Checks = [pscustomobject]@{
+            DiskHealth = [pscustomobject]@{ Enabled = $true }
+            Services   = [pscustomobject]@{ Enabled = $true; Services = @() }
+            EventLog   = [pscustomobject]@{
+                Enabled     = $true
+                Logs        = @('System', 'Application')
+                WindowHours = 24
+                MaxErrors   = 0
+            }
+            Network     = [pscustomobject]@{
+                Enabled     = $true
+                PingTargets = @()
+                DnsNames    = @()
+            }
+            Uptime      = [pscustomobject]@{
+                Enabled                  = $true
+                MaxUptimeDays            = 0
+                DetectUnexpectedShutdown = $true
+            }
+        }
+        Notifiers = @()
+    }
+}
+
+function Merge-PSDKConfig {
+    <#
+    .SYNOPSIS
+        Deep-merges user configuration over defaults. Unknown keys are kept but warned about.
+    .DESCRIPTION
+        Known object sections merge recursively. Arrays and scalars from the user
+        configuration replace defaults entirely. Unknown top-level or nested keys
+        produce a warning so typos surface, but user data is never silently dropped.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][pscustomobject]$Defaults,
+        [Parameter(Mandatory)][pscustomobject]$User,
+        [string]$SectionPath = ''
+    )
+
+    $known = @{}
+    foreach ($prop in $Defaults.PSObject.Properties) { $known[$prop.Name] = $true }
+
+    $merged = [pscustomobject]@{}
+    foreach ($prop in $Defaults.PSObject.Properties) {
+        $defVal = $prop.Value
+        $userProp = $User.PSObject.Properties[$prop.Name]
+        if ($null -eq $userProp) {
+            $merged | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $defVal
+            continue
+        }
+        $userVal = $userProp.Value
+        if (($defVal -is [pscustomobject]) -and ($userVal -is [pscustomobject])) {
+            $childPath = if ($SectionPath) { "$SectionPath.$($prop.Name)" } else { $prop.Name }
+            $merged | Add-Member -NotePropertyName $prop.Name -NotePropertyValue (Merge-PSDKConfig -Defaults $defVal -User $userVal -SectionPath $childPath)
+        }
+        else {
+            $merged | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $userVal
+        }
+    }
+
+    foreach ($prop in $User.PSObject.Properties) {
+        if (-not $known[$prop.Name]) {
+            $where = if ($SectionPath) { "section '$SectionPath'" } else { 'root config' }
+            Write-Warning "PSDiagKit: unknown key '$($prop.Name)' in $where; value kept but ignored by the engine. Check for typos."
+            $merged | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+        }
+    }
+
+    return $merged
+}
+
+function Set-PSDKConfig {
+    <#
+    .SYNOPSIS
+        Loads a PSDiagKit config file (or raw object) and merges it over defaults.
+    .DESCRIPTION
+        Returns the effective configuration. Missing file means defaults.
+        Malformed JSON is a terminating error: a broken config should not
+        silently downgrade monitoring to defaults.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string]$Path = '',
+        $InputObject = $null
+    )
+
+    $defaults = Get-PSDKDefaultConfig
+
+    if ($null -ne $InputObject) {
+        if ($InputObject -isnot [pscustomobject]) {
+            throw "PSDiagKit: config input must be a JSON object, got $($InputObject.GetType().Name)."
+        }
+        return (Merge-PSDKConfig -Defaults $defaults -User $InputObject)
+    }
+
+    if (-not $Path) {
+        $Path = Join-Path (Resolve-PSDKDefaultPath -DefaultChild 'PSDiagKit') 'config.json'
+    }
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $defaults
+    }
+
+    $raw = Get-Content -LiteralPath $Path -Raw
+    if (-not $raw.Trim()) {
+        Write-Warning "PSDiagKit: config file '$Path' is empty; using defaults."
+        return $defaults
+    }
+
+    try {
+        $user = $raw | ConvertFrom-Json
+    }
+    catch {
+        throw "PSDiagKit: config file '$Path' is not valid JSON: $($_.Exception.Message)"
+    }
+
+    if ($user -isnot [pscustomobject]) {
+        throw "PSDiagKit: config file '$Path' must contain a single JSON object."
+    }
+
+    return (Merge-PSDKConfig -Defaults $defaults -User $user)
+}
+
+function Invoke-PSDKCheckRun {
+    <#
+    .SYNOPSIS
+        Runs a set of check definitions and collects results. Never throws mid-run.
+    .DESCRIPTION
+        CheckDefinition is a hashtable mapping check name to a scriptblock.
+        Each scriptblock receives -Config and must return a CheckResult
+        (see New-PSDKCheckResult). A check that throws becomes a Fail result;
+        a check returning nothing becomes a Skip result. The run continues either way.
+        A definition value may also be the string 'Missing:<FunctionName>', which
+        produces a Skip result without invoking anything (used when a check
+        function is not loaded).
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory)][hashtable]$CheckDefinition,
+        [Parameter(Mandatory)][pscustomobject]$Config
+    )
+
+    $results = @()
+    foreach ($name in ($CheckDefinition.Keys | Sort-Object)) {
+        $entry = $CheckDefinition[$name]
+
+        if ($entry -is [string] -and $entry.StartsWith('Missing:')) {
+            $funcName = $entry.Substring(8)
+            $results += New-PSDKCheckResult -Name $name -Status 'Skip' -Message "Check function '$funcName' is not loaded."
+            continue
+        }
+
+        $sw = [system.diagnostics.stopwatch]::StartNew()
+        try {
+            $result = & $entry -Config $Config
+            $sw.Stop()
+            if ($null -eq $result) {
+                $results += New-PSDKCheckResult -Name $name -Status 'Skip' -Message 'Check returned no result.'
+            }
+            elseif ($result -isnot [pscustomobject] -or $result.PSObject.Properties['Status'] -eq $null) {
+                $results += New-PSDKCheckResult -Name $name -Status 'Fail' -Message 'Check returned an invalid result object.'
+            }
+            else {
+                if (-not $result.PSObject.Properties['Name']) {
+                    $result | Add-Member -NotePropertyName 'Name' -NotePropertyValue $name -Force
+                }
+                # The runner owns DurationMs: wall-clock time of the invocation,
+                # even when the factory default of 0 is present.
+                if ($result.PSObject.Properties['DurationMs']) {
+                    $result.DurationMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+                }
+                else {
+                    $result | Add-Member -NotePropertyName 'DurationMs' -NotePropertyValue ([math]::Round($sw.Elapsed.TotalMilliseconds, 1)) -Force
+                }
+                $results += $result
+            }
+        }
+        catch {
+            $sw.Stop()
+            $results += New-PSDKCheckResult -Name $name -Status 'Fail' -Message "Check threw an exception: $($_.Exception.Message)"
+        }
+    }
+
+    return ,$results
+}
+
+function Get-PSDKCheckDefinition {
+    <#
+    .SYNOPSIS
+        Builds the enabled-check definition table from configuration and loaded check functions.
+    .DESCRIPTION
+        Each config Checks section key maps to a function named Test-PSDK<Section>.
+        Built-in checks live in the module; user checks load from ChecksPath (M5).
+        A missing function maps to a 'Missing:<name>' sentinel string that the
+        runner turns into a Skip result rather than an error.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)][pscustomobject]$Config
+    )
+
+    $definition = @{}
+    $checksSection = $Config.PSObject.Properties['Checks']
+    if ($null -eq $checksSection) { return $definition }
+
+    foreach ($prop in $checksSection.Value.PSObject.Properties) {
+        $sectionConfig = $prop.Value
+        if (($sectionConfig -isnot [pscustomobject]) -or (-not $sectionConfig.PSObject.Properties['Enabled'])) {
+            continue
+        }
+        if (-not $sectionConfig.Enabled) { continue }
+
+        $funcName = "Test-PSDK$($prop.Name)"
+        $cmd = Get-Command -Name $funcName -ErrorAction SilentlyContinue
+        if ($null -eq $cmd) {
+            $definition[$prop.Name] = "Missing:$funcName"
+            continue
+        }
+        $definition[$prop.Name] = $cmd.ScriptBlock
+    }
+
+    return $definition
+}
+
+function Invoke-PSDKCheck {
+    <#
+    .SYNOPSIS
+        Runs all enabled PSDiagKit checks and returns their results.
+    .DESCRIPTION
+        Entry point for manual and scheduled runs. Logging, reports, and
+        notifications are layered on in later milestones; v0.1 returns results.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [string]$ConfigPath = '',
+        [pscustomobject]$Config
+    )
+
+    if ($null -eq $Config) {
+        $Config = Set-PSDKConfig -Path $ConfigPath
+    }
+
+    $definition = Get-PSDKCheckDefinition -Config $Config
+    if ($definition.Count -eq 0) {
+        Write-Warning 'PSDiagKit: no enabled checks found in configuration.'
+        return ,@()
+    }
+
+    return ,(Invoke-PSDKCheckRun -CheckDefinition $definition -Config $Config)
+}

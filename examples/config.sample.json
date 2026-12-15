@@ -1,0 +1,46 @@
+{
+  "ChecksPath": "",
+  "Logs": {
+    "Path": "",
+    "RetentionDays": 30
+  },
+  "Reports": {
+    "Path": ""
+  },
+  "Checks": {
+    "DiskHealth": { "Enabled": true },
+    "Services": {
+      "Enabled": true,
+      "Services": []
+    },
+    "EventLog": {
+      "Enabled": true,
+      "Logs": ["System", "Application"],
+      "WindowHours": 24,
+      "MaxErrors": 0
+    },
+    "Network": {
+      "Enabled": true,
+      "PingTargets": [],
+      "DnsNames": []
+    },
+    "Uptime": {
+      "Enabled": true,
+      "MaxUptimeDays": 0,
+      "DetectUnexpectedShutdown": true
+    }
+  },
+  "Notifiers": [
+    {
+      "Type": "ntfy",
+      "Server": "https://ntfy.example.com",
+      "Topic": "my-alerts",
+      "TokenFile": "",
+      "Priority": 3
+    },
+    {
+      "Type": "webhook",
+      "Url": "https://hooks.example.com/CHANGE-ME"
+    }
+  ]
+}
