@@ -227,6 +227,7 @@ Describe 'Invoke-PSDKCheckRun' {
 Describe 'Get-PSDKCheckDefinition and Invoke-PSDKCheck' {
     It 'excludes disabled checks' {
         $c = Get-PSDKDefaultConfig
+        $c.ChecksPath = Join-Path $TestDrive 'no-custom-checks'
         $c.Checks.Uptime.Enabled = $false
         $def = Get-PSDKCheckDefinition -Config $c
         $def.ContainsKey('Uptime') | Should -BeFalse
@@ -235,6 +236,7 @@ Describe 'Get-PSDKCheckDefinition and Invoke-PSDKCheck' {
 
     It 'maps a missing check function to a Skip result' {
         $c = Get-PSDKDefaultConfig
+        $c.ChecksPath = Join-Path $TestDrive 'no-custom-checks'
         # Use a config section with no matching function: built-in checks
         # (Test-PSDKUptime etc.) now ship with the module, so a fake section
         # name is needed to exercise the Missing: sentinel path.
@@ -248,6 +250,7 @@ Describe 'Get-PSDKCheckDefinition and Invoke-PSDKCheck' {
 
     It 'warns and returns empty when no checks are enabled' {
         $c = Get-PSDKDefaultConfig
+        $c.ChecksPath = Join-Path $TestDrive 'no-custom-checks'
         foreach ($p in $c.Checks.PSObject.Properties) { $c.Checks.($p.Name).Enabled = $false }
         $warnings = $null
         $results = Invoke-PSDKCheck -Config $c -WarningVariable warnings
@@ -257,9 +260,11 @@ Describe 'Get-PSDKCheckDefinition and Invoke-PSDKCheck' {
 
     It 'accepts a config file path' {
         $cfgPath = Join-Path $TestDrive 'cfg.json'
-        @'
-{ "Checks": { "Uptime": { "Enabled": false } } }
-'@ | Set-Content -LiteralPath $cfgPath -Encoding ASCII
+        $cfgObj = [pscustomobject]@{
+            ChecksPath = (Join-Path $TestDrive 'no-custom-checks')
+            Checks     = [pscustomobject]@{ Uptime = [pscustomobject]@{ Enabled = $false } }
+        }
+        $cfgObj | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cfgPath -Encoding ASCII
         $results = Invoke-PSDKCheck -ConfigPath $cfgPath -WarningVariable warnings 3>$null
         @($results).Count | Should -BeGreaterThan 0
     }

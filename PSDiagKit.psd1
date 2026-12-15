@@ -16,6 +16,8 @@
         'Get-PSDKCheckDefinition'
         'Invoke-PSDKCheck'
         'Resolve-PSDKDefaultPath'
+        'Find-PSDKCustomCheck'
+        'Invoke-PSDKCustomCheck'
         'Write-PSDKLog'
         'Update-PSDKLogRetention'
         'ConvertTo-PSDKMarkdown'

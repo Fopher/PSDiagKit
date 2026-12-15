@@ -256,16 +256,25 @@ function Invoke-PSDKCheckRun {
                 $results += New-PSDKCheckResult -Name $name -Status 'Fail' -Message 'Check returned an invalid result object.'
             }
             else {
-                if (-not $result.PSObject.Properties['Name']) {
-                    $result | Add-Member -NotePropertyName 'Name' -NotePropertyValue $name -Force
+                # Metadata fill can fail on result objects that reject
+                # new members; accept the result as-is in that case
+                # rather than turning a working check into a Fail via
+                # the catch below.
+                try {
+                    if (-not $result.PSObject.Properties['Name']) {
+                        $result | Add-Member -NotePropertyName 'Name' -NotePropertyValue $name -Force
+                    }
+                    # The runner owns DurationMs: wall-clock time of the invocation,
+                    # even when the factory default of 0 is present.
+                    if ($result.PSObject.Properties['DurationMs']) {
+                        $result.DurationMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+                    }
+                    else {
+                        $result | Add-Member -NotePropertyName 'DurationMs' -NotePropertyValue ([math]::Round($sw.Elapsed.TotalMilliseconds, 1)) -Force
+                    }
                 }
-                # The runner owns DurationMs: wall-clock time of the invocation,
-                # even when the factory default of 0 is present.
-                if ($result.PSObject.Properties['DurationMs']) {
-                    $result.DurationMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
-                }
-                else {
-                    $result | Add-Member -NotePropertyName 'DurationMs' -NotePropertyValue ([math]::Round($sw.Elapsed.TotalMilliseconds, 1)) -Force
+                catch {
+                    Write-Verbose "PSDiagKit: could not fill Name/DurationMs on the result for check '$name': $($_.Exception.Message)"
                 }
                 $results += $result
             }
@@ -334,9 +343,14 @@ function Get-PSDKCheckDefinition {
         Builds the enabled-check definition table from configuration and loaded check functions.
     .DESCRIPTION
         Each config Checks section key maps to a function named Test-PSDK<Section>.
-        Built-in checks live in the module; user checks load from ChecksPath (M5).
-        A missing function maps to a 'Missing:<name>' sentinel string that the
-        runner turns into a Skip result rather than an error.
+        Built-in checks live in the module; user checks are discovered from
+        ChecksPath (see CustomChecks.ps1): every top-level *.ps1 file becomes
+        a check named after the file, and custom checks run even when the
+        config has no Checks section. An enabled built-in check name wins a
+        collision with a custom script of the same name, which is then
+        skipped with a warning; a disabled built-in frees its name.
+        A missing built-in function maps to a 'Missing:<name>' sentinel string
+        that the runner turns into a Skip result rather than an error.
     #>
     [CmdletBinding()]
     [OutputType([hashtable])]
@@ -346,22 +360,37 @@ function Get-PSDKCheckDefinition {
 
     $definition = @{}
     $checksSection = $Config.PSObject.Properties['Checks']
-    if ($null -eq $checksSection) { return $definition }
+    if ($null -ne $checksSection -and $null -ne $checksSection.Value) {
+        foreach ($prop in $checksSection.Value.PSObject.Properties) {
+            $sectionConfig = $prop.Value
+            if (($sectionConfig -isnot [pscustomobject]) -or (-not $sectionConfig.PSObject.Properties['Enabled'])) {
+                continue
+            }
+            if (-not $sectionConfig.Enabled) { continue }
 
-    foreach ($prop in $checksSection.Value.PSObject.Properties) {
-        $sectionConfig = $prop.Value
-        if (($sectionConfig -isnot [pscustomobject]) -or (-not $sectionConfig.PSObject.Properties['Enabled'])) {
+            $funcName = "Test-PSDK$($prop.Name)"
+            $cmd = Get-Command -Name $funcName -ErrorAction SilentlyContinue
+            if ($null -eq $cmd) {
+                $definition[$prop.Name] = "Missing:$funcName"
+                continue
+            }
+            $definition[$prop.Name] = $cmd.ScriptBlock
+        }
+    }
+
+    # Custom checks (M5): every discovered script becomes a check entry.
+    # The scriptblock is closure-bound so each entry keeps its own path.
+    foreach ($scriptPath in @(Find-PSDKCustomCheck -Config $Config)) {
+        $checkName = [System.IO.Path]::GetFileNameWithoutExtension($scriptPath)
+        if ($definition.ContainsKey($checkName)) {
+            Write-Warning "PSDiagKit: custom check '$checkName' collides with an existing check name; the custom script will not run."
             continue
         }
-        if (-not $sectionConfig.Enabled) { continue }
-
-        $funcName = "Test-PSDK$($prop.Name)"
-        $cmd = Get-Command -Name $funcName -ErrorAction SilentlyContinue
-        if ($null -eq $cmd) {
-            $definition[$prop.Name] = "Missing:$funcName"
-            continue
-        }
-        $definition[$prop.Name] = $cmd.ScriptBlock
+        $boundPath = $scriptPath
+        $definition[$checkName] = {
+            param($Config)
+            Invoke-PSDKCustomCheck -Path $boundPath -Config $Config
+        }.GetNewClosure()
     }
 
     return $definition
