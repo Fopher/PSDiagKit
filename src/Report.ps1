@@ -124,7 +124,9 @@ function ConvertTo-PSDKHtml {
         [void]$rows.AppendLine("<td class=""num"">$duration</td><td>$message</td>")
         [void]$rows.AppendLine('</tr>')
         if ($status -ne 'Pass' -and $null -ne $r.Details) {
-            $detailsJson = Format-PSDKText -Text ([string]($r.Details | ConvertTo-Json -Depth 6))
+            # Compressed JSON matches the Markdown renderer and keeps the
+            # details row compact; the pre CSS wraps long lines.
+            $detailsJson = Format-PSDKText -Text ([string]($r.Details | ConvertTo-Json -Depth 6 -Compress))
             [void]$rows.AppendLine("<tr class=""details""><td></td><td colspan=""3""><pre>$detailsJson</pre></td></tr>")
         }
     }

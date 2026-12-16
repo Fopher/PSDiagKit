@@ -93,6 +93,15 @@ Describe 'ConvertTo-PSDKHtml' {
         ([regex]::Matches($html, '<pre>')).Count | Should -Be 1
     }
 
+    It 'renders details JSON as a single compressed line' {
+        $html = ConvertTo-PSDKHtml -Results $script:Results
+        $pre = [regex]::Match($html, '(?s)<pre>(.*?)</pre>').Groups[1].Value
+        # Format-PSDKText collapses newlines to spaces, so a newline-only
+        # assertion would pass even for pretty-printed JSON. Compressed
+        # output has no whitespace at all, which makes this discriminating.
+        $pre | Should -Be '{&quot;System&quot;:2}'
+    }
+
     It 'encodes unknown statuses and never uses them as CSS classes' {
         $rogue = [pscustomobject]@{
             Name = 'X'; Status = '"><img src=x onerror=alert(1)>'; Message = 'm'; DurationMs = 0
