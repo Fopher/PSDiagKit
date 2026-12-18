@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and this project uses semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- `tools\Install-PSDKModule.ps1`: one-command module installer that copies
+  the runtime to the current shell's user module path (or both paths with
+  `-Both`), replaces the installed copy cleanly, verifies the load, and
+  prints the next commands.
+- `tests\InstallModule.Tests.ps1`: installer coverage including `-WhatIf`
+  no-op, clean replace, junction safety, and destination guards (10 tests;
+  suite total is now 178).
+
+### Changed
+
+- README installation and quick start rewritten as a linear flow: get the
+  code, try it from the clone without installing, install, verify, run.
+  States the clone-versus-installed model and removes the manual copy
+  instructions in favor of the installer.
+- `docs\SCHEDULING.md` install step now points at the module installer
+  instead of repeating manual copy commands.
+
 ## [0.1.0] - 2026-12-15
 
 Initial public release.

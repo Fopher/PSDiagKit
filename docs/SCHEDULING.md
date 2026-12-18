@@ -8,11 +8,13 @@ run them directly.
 
 First make the module resolvable for the account that will run the task
 (the scheduled task runs plain `powershell.exe`, i.e. Windows PowerShell
-5.1). Copy the repository into that account's user module path:
+5.1). Run the module installer from the clone; it copies the module into the
+user module path and verifies it loads. Because the task runs Windows
+PowerShell 5.1, use `-Both` if you ran the installer from PowerShell 7:
 
 ```powershell
-# From an elevated or normal prompt, as the task-running user:
-Copy-Item -Recurse <clone>\PSDiagKit "$(Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules\PSDiagKit')"
+# From the root of the PSDiagKit clone:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-PSDKModule.ps1 -Both
 ```
 
 Verify with `Import-Module PSDiagKit` (no path). Then register the task:

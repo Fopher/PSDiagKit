@@ -27,27 +27,76 @@ external module dependencies.
 - Pester 5 or later, only for running the test suite (development, not
   runtime).
 
-## Installation
+## Get the code
 
-PSDiagKit is not published to the PSGallery in v0.1.0, and Windows PowerShell
-5.1's `Install-Module` has no `-Path` parameter, so install by copying the
-repository contents to a user-scoped module path:
+PSDiagKit is not published to the PSGallery in v0.1.0. Download it from
+GitHub, either by cloning or by using **Download ZIP** on the repository
+page:
 
 ```powershell
-# From the root of the PSDiagKit repository.
-$dest = Join-Path $HOME 'Documents\WindowsPowerShell\Modules\PSDiagKit'
-New-Item -ItemType Directory -Path $dest -Force | Out-Null
-Copy-Item -Path 'src', 'checks', 'PSDiagKit.psd1', 'PSDiagKit.psm1' -Destination $dest -Recurse -Force
+git clone https://github.com/Fopher/PSDiagKit.git
+Set-Location PSDiagKit
 ```
 
-For PowerShell 7 only, use `Documents\PowerShell\Modules` instead. To use the
-module from both shells, copy it to both paths. Then load it with:
+This folder is your *working copy*: the code you edit and pull updates into.
+Installing (next step) makes a separate *installed copy* that PowerShell
+loads when you run `Import-Module PSDiagKit` by name. The installed copy is
+what the scheduled task runs, so after pulling new code you should re-run the
+installer to refresh it.
+
+### Try it in 30 seconds, no install
+
+If you only want to see it work first, run straight from the clone. Loading
+by path works from any directory, no install required:
+
+```powershell
+Import-Module .\PSDiagKit.psd1
+Invoke-PSDKCheck
+```
+
+## Install
+
+Run the installer script from the clone. It copies the module runtime
+(`src`, `checks`, and the two module files) into your user module path and
+verifies the copy loads:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-PSDKModule.ps1
+```
+
+Note that `powershell` always starts Windows PowerShell 5.1, so the command
+above installs to the 5.1 path no matter which shell you typed it in. From
+PowerShell 7, run the script directly instead to install to the PowerShell 7
+path:
+
+```powershell
+pwsh -NoProfile -File .\tools\Install-PSDKModule.ps1
+```
+
+The installer targets the PowerShell you run it from: Windows PowerShell 5.1
+installs to `Documents\WindowsPowerShell\Modules\PSDiagKit`, PowerShell 7 to
+`Documents\PowerShell\Modules\PSDiagKit`. The scheduled task runs Windows
+PowerShell 5.1, so if you use both shells (or ran the installer from
+PowerShell 7), add `-Both` to install to both paths at once:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-PSDKModule.ps1 -Both
+```
+
+The installer is idempotent: re-run it after `git pull` to refresh the
+installed copy. It only touches the module folder; logs, reports, and config
+under `%LOCALAPPDATA%\PSDiagKit` are never modified.
+
+To confirm it worked, open a new shell and load the module by name (no path):
 
 ```powershell
 Import-Module PSDiagKit
+Get-Module PSDiagKit | Select-Object Name, Version, ModuleBase
 ```
 
-## Quick start
+The `ModuleBase` shown should be the module folder you installed to.
+
+## Run
 
 A first run needs no configuration at all:
 
