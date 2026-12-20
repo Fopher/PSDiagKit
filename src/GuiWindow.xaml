@@ -6,10 +6,178 @@
         MinWidth="720"
         MinHeight="480"
         WindowStartupLocation="CenterScreen">
-    <Grid>
-        <TextBlock Text="PSDiagKit"
-                   FontSize="24"
-                   HorizontalAlignment="Center"
-                   VerticalAlignment="Center" />
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </Window.Resources>
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header: title, elapsed indicator, Run Now -->
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0"
+                       Text="PSDiagKit"
+                       FontSize="20"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <TextBlock x:Name="ElapsedText"
+                           Text=""
+                           Margin="0,0,10,0"
+                           VerticalAlignment="Center"
+                           Foreground="#605D58" />
+                <Button x:Name="RunNowButton"
+                        Content="Run Now"
+                        Padding="14,6"
+                        MinWidth="90" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Status line: latest run summary, run errors, config errors -->
+        <TextBlock x:Name="StatusText"
+                   Grid.Row="1"
+                   Text=""
+                   Margin="0,8,0,8"
+                   TextWrapping="Wrap"
+                   Foreground="#444444" />
+
+        <!-- Status cards: Pass / Warn / Fail / Skip -->
+        <Grid Grid.Row="2" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="#E8F5E9" BorderBrush="#2E7D32"
+                    BorderThickness="1" CornerRadius="4" Padding="10,8">
+                <StackPanel>
+                    <TextBlock x:Name="PassCountText" Text="0" FontSize="22"
+                               FontWeight="SemiBold" Foreground="#1B5E20" />
+                    <TextBlock Text="Pass" FontSize="12" Foreground="#1B5E20" />
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="2" Background="#FFF3E0" BorderBrush="#B26A00"
+                    BorderThickness="1" CornerRadius="4" Padding="10,8">
+                <StackPanel>
+                    <TextBlock x:Name="WarnCountText" Text="0" FontSize="22"
+                               FontWeight="SemiBold" Foreground="#7A4B00" />
+                    <TextBlock Text="Warn" FontSize="12" Foreground="#7A4B00" />
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="4" Background="#FFEBEE" BorderBrush="#C62828"
+                    BorderThickness="1" CornerRadius="4" Padding="10,8">
+                <StackPanel>
+                    <TextBlock x:Name="FailCountText" Text="0" FontSize="22"
+                               FontWeight="SemiBold" Foreground="#8E1C1C" />
+                    <TextBlock Text="Fail" FontSize="12" Foreground="#8E1C1C" />
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="6" Background="#EEEEEE" BorderBrush="#616161"
+                    BorderThickness="1" CornerRadius="4" Padding="10,8">
+                <StackPanel>
+                    <TextBlock x:Name="SkipCountText" Text="0" FontSize="22"
+                               FontWeight="SemiBold" Foreground="#424242" />
+                    <TextBlock Text="Skip" FontSize="12" Foreground="#424242" />
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Tabbed layout: Dashboard is the default tab; later milestones
+             add the Settings, History, and Schedule tabs here. -->
+        <TabControl Grid.Row="3">
+            <TabItem Header="Dashboard">
+                <Grid>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <ItemsControl x:Name="CheckList" Margin="0,4,0,4">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Expander Margin="0,2,0,2" IsExpanded="False">
+                                        <Expander.Header>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0"
+                                                        Background="{Binding StatusBrush}"
+                                                        CornerRadius="3"
+                                                        Padding="6,2"
+                                                        Margin="0,0,8,0"
+                                                        VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Status}"
+                                                               Foreground="White"
+                                                               FontSize="11"
+                                                               FontWeight="SemiBold" />
+                                                </Border>
+                                                <TextBlock Grid.Column="1"
+                                                           Text="{Binding Name}"
+                                                           VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="2"
+                                                           Text="{Binding DurationText}"
+                                                           Foreground="#605D58"
+                                                           FontSize="11"
+                                                           VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Expander.Header>
+                                        <StackPanel Margin="8,4,4,4">
+                                            <TextBlock Text="{Binding Message}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,4" />
+                                            <TextBlock Text="{Binding DetailsJson}"
+                                                       TextWrapping="Wrap"
+                                                       Foreground="#444444"
+                                                       FontFamily="Consolas"
+                                                       FontSize="11"
+                                                       Visibility="{Binding HasDetails, Converter={StaticResource BoolToVis}}" />
+                                        </StackPanel>
+                                    </Expander>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                    <TextBlock x:Name="EmptyStateText"
+                               Text="No diagnostic runs recorded yet. Use Run Now to collect the first results."
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Foreground="#605D58"
+                               TextWrapping="Wrap"
+                               MaxWidth="420" />
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <!-- Footer: open the latest report -->
+        <Grid Grid.Row="4" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="OpenReportButton"
+                    Grid.Column="0"
+                    Content="Open Latest Report"
+                    Padding="14,6"
+                    IsEnabled="False" />
+            <TextBlock x:Name="ReportHintText"
+                       Grid.Column="1"
+                       Text=""
+                       Margin="10,0,0,0"
+                       VerticalAlignment="Center"
+                       Foreground="#605D58"
+                       TextTrimming="CharacterEllipsis" />
+        </Grid>
     </Grid>
 </Window>
