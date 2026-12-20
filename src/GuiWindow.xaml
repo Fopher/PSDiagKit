@@ -158,6 +158,418 @@
                                MaxWidth="420" />
                 </Grid>
             </TabItem>
+            <TabItem Header="Settings">
+                <Grid Margin="0,8,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Malformed/empty config banner: save stays disabled
+                         until the file is fixed or removed. -->
+                    <Border x:Name="ConfigErrorBorder" Grid.Row="0"
+                            Background="#FFEBEE" BorderBrush="#C62828"
+                            BorderThickness="1" CornerRadius="4" Padding="10,8"
+                            Margin="0,4,0,4" Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ConfigErrorText" Grid.Column="0"
+                                       TextWrapping="Wrap" Foreground="#8E1C1C" />
+                            <Button x:Name="OpenConfigFileButton" Grid.Column="1"
+                                    Content="Open Config File" Padding="10,4"
+                                    Margin="10,0,0,0" />
+                        </Grid>
+                    </Border>
+
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Margin="0,4,0,4">
+                            <TextBlock x:Name="UnknownKeysText" Text=""
+                                       TextWrapping="Wrap" Foreground="#7A4B00"
+                                       Margin="0,4,0,4" Visibility="Collapsed" />
+
+                            <GroupBox Header="General" Margin="0,4,0,4" Padding="8,4,8,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="210" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="200" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Checks path"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_ChecksPath" Grid.Row="0" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_ChecksPath" Grid.Row="0" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Logs path"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Logs_Path" Grid.Row="1" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Logs_Path" Grid.Row="1" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Log retention (days)"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Logs_RetentionDays" Grid.Row="2" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Logs_RetentionDays" Grid.Row="2" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                </Grid>
+                            </GroupBox>
+
+                            <GroupBox Header="Reports" Margin="0,4,0,4" Padding="8,4,8,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="210" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="200" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Generate reports"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <CheckBox x:Name="Fld_Reports_Enabled" Grid.Row="0" Grid.Column="1"
+                                              VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBlock x:Name="Err_Reports_Enabled" Grid.Row="0" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Report format"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <ComboBox x:Name="Fld_Reports_Format" Grid.Row="1" Grid.Column="1"
+                                              Margin="0,3" />
+                                    <TextBlock x:Name="Err_Reports_Format" Grid.Row="1" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Reports path"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Reports_Path" Grid.Row="2" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Reports_Path" Grid.Row="2" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                </Grid>
+                            </GroupBox>
+
+                            <GroupBox Header="Disk Health" Margin="0,4,0,4" Padding="8,4,8,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="210" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="200" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Check disk health"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <CheckBox x:Name="Fld_Checks_DiskHealth_Enabled" Grid.Row="0" Grid.Column="1"
+                                              VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBlock x:Name="Err_Checks_DiskHealth_Enabled" Grid.Row="0" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Warn below % free"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_DiskHealth_FreeSpaceWarnPercent" Grid.Row="1" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_DiskHealth_FreeSpaceWarnPercent" Grid.Row="1" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Crit below % free"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_DiskHealth_FreeSpaceCritPercent" Grid.Row="2" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_DiskHealth_FreeSpaceCritPercent" Grid.Row="2" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Warn below GB free"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_DiskHealth_FreeSpaceWarnGB" Grid.Row="3" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_DiskHealth_FreeSpaceWarnGB" Grid.Row="3" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="Crit below GB free"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_DiskHealth_FreeSpaceCritGB" Grid.Row="4" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_DiskHealth_FreeSpaceCritGB" Grid.Row="4" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="Excluded drives (comma-separated)"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_DiskHealth_ExcludedDrives" Grid.Row="5" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_DiskHealth_ExcludedDrives" Grid.Row="5" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                </Grid>
+                            </GroupBox>
+
+                            <GroupBox Header="Services" Margin="0,4,0,4" Padding="8,4,8,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="210" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="200" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Check services"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <CheckBox x:Name="Fld_Checks_Services_Enabled" Grid.Row="0" Grid.Column="1"
+                                              VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBlock x:Name="Err_Checks_Services_Enabled" Grid.Row="0" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Margin="0,3"
+                                               Text="Required services (one per line: Name or Name=StartType)"
+                                               TextWrapping="Wrap" VerticalAlignment="Top" />
+                                    <TextBox x:Name="Fld_Checks_Services_Services" Grid.Row="1" Grid.Column="1"
+                                             Margin="0,3" AcceptsReturn="True" TextWrapping="Wrap"
+                                             VerticalScrollBarVisibility="Auto" MinHeight="80"
+                                             VerticalContentAlignment="Top" />
+                                    <TextBlock x:Name="Err_Checks_Services_Services" Grid.Row="1" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Top"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                </Grid>
+                            </GroupBox>
+
+                            <GroupBox Header="Event Log" Margin="0,4,0,4" Padding="8,4,8,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="210" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="200" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Check event log"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <CheckBox x:Name="Fld_Checks_EventLog_Enabled" Grid.Row="0" Grid.Column="1"
+                                              VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBlock x:Name="Err_Checks_EventLog_Enabled" Grid.Row="0" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Event logs (comma-separated)"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_EventLog_Logs" Grid.Row="1" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_EventLog_Logs" Grid.Row="1" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Lookback window (hours)"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_EventLog_WindowHours" Grid.Row="2" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_EventLog_WindowHours" Grid.Row="2" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Max errors before warn"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_EventLog_MaxErrors" Grid.Row="3" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_EventLog_MaxErrors" Grid.Row="3" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="Ignore event IDs (comma-separated)"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_EventLog_IgnoreEventIds" Grid.Row="4" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_EventLog_IgnoreEventIds" Grid.Row="4" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                </Grid>
+                            </GroupBox>
+
+                            <GroupBox Header="Network" Margin="0,4,0,4" Padding="8,4,8,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="210" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="200" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Check network"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <CheckBox x:Name="Fld_Checks_Network_Enabled" Grid.Row="0" Grid.Column="1"
+                                              VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBlock x:Name="Err_Checks_Network_Enabled" Grid.Row="0" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Ping targets (comma-separated)"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_Network_PingTargets" Grid.Row="1" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_Network_PingTargets" Grid.Row="1" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="DNS names (comma-separated)"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_Network_DnsNames" Grid.Row="2" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_Network_DnsNames" Grid.Row="2" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Ping timeout (ms)"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_Network_PingTimeoutMs" Grid.Row="3" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_Network_PingTimeoutMs" Grid.Row="3" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                </Grid>
+                            </GroupBox>
+
+                            <GroupBox Header="Uptime" Margin="0,4,0,4" Padding="8,4,8,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="210" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="200" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Check uptime"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <CheckBox x:Name="Fld_Checks_Uptime_Enabled" Grid.Row="0" Grid.Column="1"
+                                              VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBlock x:Name="Err_Checks_Uptime_Enabled" Grid.Row="0" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Max uptime days (0 = off)"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBox x:Name="Fld_Checks_Uptime_MaxUptimeDays" Grid.Row="1" Grid.Column="1"
+                                             Margin="0,3" VerticalContentAlignment="Center" />
+                                    <TextBlock x:Name="Err_Checks_Uptime_MaxUptimeDays" Grid.Row="1" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Detect unexpected shutdown"
+                                               VerticalAlignment="Center" Margin="0,3" />
+                                    <CheckBox x:Name="Fld_Checks_Uptime_DetectUnexpectedShutdown" Grid.Row="2" Grid.Column="1"
+                                              VerticalAlignment="Center" Margin="0,3" />
+                                    <TextBlock x:Name="Err_Checks_Uptime_DetectUnexpectedShutdown" Grid.Row="2" Grid.Column="2"
+                                               Margin="8,3,0,3" VerticalAlignment="Center"
+                                               Foreground="#C62828" FontSize="11" TextWrapping="Wrap" />
+                                </Grid>
+                            </GroupBox>
+
+                            <GroupBox Header="Notifiers" Margin="0,4,0,4" Padding="8,4,8,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="280" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,10,0">
+                                        <ListBox x:Name="NotifierList" MinHeight="120" />
+                                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                            <Button x:Name="AddNtfyButton" Content="Add ntfy" Padding="10,4" />
+                                            <Button x:Name="AddWebhookButton" Content="Add webhook" Padding="10,4" Margin="6,0,0,0" />
+                                            <Button x:Name="RemoveNotifierButton" Content="Remove" Padding="10,4" Margin="6,0,0,0" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Grid Grid.Row="0" Grid.Column="1">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="90" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Type"
+                                                   VerticalAlignment="Center" Margin="0,3" />
+                                        <ComboBox x:Name="NotifierType" Grid.Row="0" Grid.Column="1" Margin="0,3" />
+                                        <TextBlock x:Name="NotifierServerLabel" Grid.Row="1" Grid.Column="0" Text="Server"
+                                                   VerticalAlignment="Center" Margin="0,3" />
+                                        <TextBox x:Name="NotifierServer" Grid.Row="1" Grid.Column="1"
+                                                 Margin="0,3" VerticalContentAlignment="Center" />
+                                        <TextBlock x:Name="NotifierTopicLabel" Grid.Row="2" Grid.Column="0" Text="Topic"
+                                                   VerticalAlignment="Center" Margin="0,3" />
+                                        <TextBox x:Name="NotifierTopic" Grid.Row="2" Grid.Column="1"
+                                                 Margin="0,3" VerticalContentAlignment="Center" />
+                                        <TextBlock x:Name="NotifierPriorityLabel" Grid.Row="3" Grid.Column="0" Text="Priority"
+                                                   VerticalAlignment="Center" Margin="0,3" />
+                                        <TextBox x:Name="NotifierPriority" Grid.Row="3" Grid.Column="1"
+                                                 Margin="0,3" VerticalContentAlignment="Center" />
+                                        <TextBlock x:Name="NotifierUrlLabel" Grid.Row="4" Grid.Column="0" Text="Url"
+                                                   VerticalAlignment="Center" Margin="0,3" />
+                                        <TextBox x:Name="NotifierUrl" Grid.Row="4" Grid.Column="1"
+                                                 Margin="0,3" VerticalContentAlignment="Center" />
+                                        <TextBlock Grid.Row="5" Grid.Column="0" Text="Token file"
+                                                   VerticalAlignment="Center" Margin="0,3" />
+                                        <TextBox x:Name="NotifierTokenFile" Grid.Row="5" Grid.Column="1"
+                                                 Margin="0,3" VerticalContentAlignment="Center" />
+                                        <Button x:Name="UpdateNotifierButton" Grid.Row="6" Grid.Column="1"
+                                                Content="Update Selected" HorizontalAlignment="Left"
+                                                Padding="10,4" Margin="0,6,0,0" />
+                                    </Grid>
+                                    <TextBlock x:Name="NotifierErrorText" Grid.Row="1" Grid.Column="0"
+                                               Grid.ColumnSpan="2" Margin="0,6,0,0"
+                                               Foreground="#C62828" TextWrapping="Wrap" />
+                                </Grid>
+                            </GroupBox>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Save bar -->
+                    <Grid Grid.Row="2" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="SaveSettingsButton" Grid.Column="0"
+                                Content="Save Settings" Padding="14,6" MinWidth="110" />
+                        <Button x:Name="RevertSettingsButton" Grid.Column="1"
+                                Content="Revert" Padding="14,6" Margin="8,0,0,0" />
+                        <TextBlock x:Name="SettingsStatusText" Grid.Column="2" Text=""
+                                   Margin="12,0,0,0" VerticalAlignment="Center"
+                                   Foreground="#605D58" TextWrapping="Wrap" />
+                    </Grid>
+                </Grid>
+            </TabItem>
         </TabControl>
 
         <!-- Footer: open the latest report -->

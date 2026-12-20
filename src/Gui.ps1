@@ -274,6 +274,550 @@ function script:Get-PSDKGuiTickDecision {
     return 'running'
 }
 
+# ---------- M3 settings editing: pure helpers (no UI, no disk) ----------
+# Conventions: array-returning helpers return PLAINLY and every call site
+# @()-wraps (the M2 comma-return nesting lesson). Numbers parse with
+# InvariantCulture so the GUI behaves identically on every locale.
+
+function script:Get-PSDKGuiParsedNumber {
+    # Invariant-culture double parse. Returns @{ Ok; Value }; Value is 0.0
+    # when Ok is $false. Empty/whitespace is not a number. Non-finite
+    # results are rejected too: TryParse with NumberStyles.Float accepts
+    # 'nan'/'inf' on some hosts (probe-verified: 7.x accepts both, 5.1
+    # rejects them), and NaN/Infinity poison JSON serialization while
+    # huge values overflow the Int conversions downstream.
+    param([string]$Text)
+    $n = 0.0
+    $ok = $false
+    if ($null -ne $Text -and -not [string]::IsNullOrWhiteSpace($Text) -and
+        [double]::TryParse($Text.Trim(), [System.Globalization.NumberStyles]::Float,
+            [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
+        if (-not [double]::IsNaN($n) -and -not [double]::IsInfinity($n)) {
+            $ok = $true
+        }
+        else {
+            $n = 0.0
+        }
+    }
+    return [pscustomobject]@{ Ok = $ok; Value = $n }
+}
+
+function script:ConvertFrom-PSDKGuiListText {
+    # Comma-separated text -> string[] (trim, drop empties). Returns
+    # plainly; call sites @()-wrap.
+    param([string]$Text)
+    $items = @()
+    if ($null -ne $Text -and -not [string]::IsNullOrWhiteSpace($Text)) {
+        foreach ($part in ($Text -split ',')) {
+            $t = $part.Trim()
+            if ($t) { $items += $t }
+        }
+    }
+    return $items
+}
+
+function script:ConvertTo-PSDKGuiListText {
+    # string[] -> comma-separated text for the form.
+    param([object[]]$Items)
+    $parts = @()
+    foreach ($i in @($Items)) {
+        $s = [string]$i
+        if ($s) { $parts += $s }
+    }
+    return ($parts -join ', ')
+}
+
+function script:ConvertFrom-PSDKGuiIntListText {
+    # Comma-separated text -> @{ Items = int[]; Invalid = string[] }.
+    # Non-numeric, non-empty parts land in Invalid (validation surfaces
+    # them); valid integers land in Items. Returns plainly; call sites
+    # @()-wrap Items/Invalid.
+    param([string]$Text)
+    $items = @()
+    $invalid = @()
+    if ($null -ne $Text -and -not [string]::IsNullOrWhiteSpace($Text)) {
+        foreach ($part in ($Text -split ',')) {
+            $t = $part.Trim()
+            if (-not $t) { continue }
+            $iv = 0
+            if ([int]::TryParse($t, [System.Globalization.NumberStyles]::Integer,
+                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$iv)) {
+                $items += $iv
+            }
+            else {
+                $invalid += $t
+            }
+        }
+    }
+    return [pscustomobject]@{ Items = $items; Invalid = $invalid }
+}
+
+function script:ConvertFrom-PSDKGuiServicesText {
+    # Line-based service text -> object[] of @{ Name; StartType }.
+    # Accepted line shapes: "Name" or "Name=StartType" (first '=' splits).
+    # Blank lines and name-less lines are skipped. Returns plainly.
+    param([string]$Text)
+    $entries = @()
+    if ($null -ne $Text -and -not [string]::IsNullOrWhiteSpace($Text)) {
+        foreach ($line in ($Text -split "`r`n|`n|`r")) {
+            $t = $line.Trim()
+            if (-not $t) { continue }
+            $idx = $t.IndexOf('=')
+            if ($idx -lt 0) {
+                $entries += [pscustomobject]@{ Name = $t; StartType = '' }
+            }
+            else {
+                $name = $t.Substring(0, $idx).Trim()
+                $st = $t.Substring($idx + 1).Trim()
+                if ($name) { $entries += [pscustomobject]@{ Name = $name; StartType = $st } }
+            }
+        }
+    }
+    return $entries
+}
+
+function script:ConvertTo-PSDKGuiServicesText {
+    # object[] of @{ Name; StartType } -> line-based text for the form.
+    param([object[]]$Entries)
+    $lines = @()
+    foreach ($e in @($Entries)) {
+        if ($e -isnot [pscustomobject]) { continue }
+        $name = ''
+        $st = ''
+        if ($e.PSObject.Properties['Name']) { $name = [string]$e.Name }
+        if ($e.PSObject.Properties['StartType']) { $st = [string]$e.StartType }
+        $name = $name.Trim()
+        if (-not $name) { continue }
+        $st = $st.Trim()
+        if ($st) { $lines += ($name + '=' + $st) } else { $lines += $name }
+    }
+    return ($lines -join [Environment]::NewLine)
+}
+
+function script:Get-PSDKGuiSettingsFieldSpec {
+    # Single source of truth for the Settings tab: maps each editable
+    # field id to its config path, value kind, and validation bounds.
+    # Field id doubles as the dotted config path. Kinds: String, Int,
+    # Double, Bool, Combo, StringList, IntList, Services, NotifierList.
+    # The spec drives BOTH validation and the save mapping so they cannot
+    # drift. Pure data (no UI, no disk).
+    $defs = @(
+        @{ Id = 'ChecksPath'; Kind = 'String' },
+        @{ Id = 'Logs.Path'; Kind = 'String' },
+        @{ Id = 'Logs.RetentionDays'; Kind = 'Int'; Min = 0 },
+        @{ Id = 'Reports.Enabled'; Kind = 'Bool' },
+        @{ Id = 'Reports.Format'; Kind = 'Combo'; Allowed = @('Html', 'Markdown', 'Both') },
+        @{ Id = 'Reports.Path'; Kind = 'String' },
+        @{ Id = 'Checks.DiskHealth.Enabled'; Kind = 'Bool' },
+        @{ Id = 'Checks.DiskHealth.FreeSpaceWarnPercent'; Kind = 'Double'; Min = 0; Max = 100 },
+        @{ Id = 'Checks.DiskHealth.FreeSpaceCritPercent'; Kind = 'Double'; Min = 0; Max = 100 },
+        @{ Id = 'Checks.DiskHealth.FreeSpaceWarnGB'; Kind = 'Double'; Min = 0 },
+        @{ Id = 'Checks.DiskHealth.FreeSpaceCritGB'; Kind = 'Double'; Min = 0 },
+        @{ Id = 'Checks.DiskHealth.ExcludedDrives'; Kind = 'StringList' },
+        @{ Id = 'Checks.Services.Enabled'; Kind = 'Bool' },
+        @{ Id = 'Checks.Services.Services'; Kind = 'Services' },
+        @{ Id = 'Checks.EventLog.Enabled'; Kind = 'Bool' },
+        @{ Id = 'Checks.EventLog.Logs'; Kind = 'StringList' },
+        @{ Id = 'Checks.EventLog.WindowHours'; Kind = 'Int'; Min = 1 },
+        @{ Id = 'Checks.EventLog.MaxErrors'; Kind = 'Int'; Min = 0 },
+        @{ Id = 'Checks.EventLog.IgnoreEventIds'; Kind = 'IntList' },
+        @{ Id = 'Checks.Network.Enabled'; Kind = 'Bool' },
+        @{ Id = 'Checks.Network.PingTargets'; Kind = 'StringList' },
+        @{ Id = 'Checks.Network.DnsNames'; Kind = 'StringList' },
+        @{ Id = 'Checks.Network.PingTimeoutMs'; Kind = 'Int'; Min = 1 },
+        @{ Id = 'Checks.Uptime.Enabled'; Kind = 'Bool' },
+        @{ Id = 'Checks.Uptime.MaxUptimeDays'; Kind = 'Double'; Min = 0 },
+        @{ Id = 'Checks.Uptime.DetectUnexpectedShutdown'; Kind = 'Bool' },
+        @{ Id = 'Notifiers'; Kind = 'NotifierList' }
+    )
+    $spec = [ordered]@{}
+    foreach ($d in $defs) {
+        $spec[$d.Id] = [pscustomobject]@{
+            Id       = $d.Id
+            Path     = $d.Id
+            Kind     = $d.Kind
+            Min      = $d.Min
+            Max      = $d.Max
+            Allowed  = $d.Allowed
+            Required = [bool]$d.Required
+        }
+    }
+    return $spec
+}
+
+function script:Get-PSDKGuiNotifierDraftError {
+    # Validates the notifier draft list (object[]). Returns '' when valid,
+    # otherwise one message naming the first problem. Type rules mirror
+    # Send-PSDKNtfy / Send-PSDKWebhook: ntfy needs Server + Topic
+    # (Priority optional, whole number 1-5), webhook needs Url. TokenFile
+    # is a path string only and is never read here (TokenFile-only rule).
+    # An absent/empty list is valid (no notifiers configured). Null guard
+    # probe-verified: PS 7.x binds an unbound [object[]] parameter to $null
+    # (where 5.1 binds an empty array), and @($null) would iterate once.
+    param([object[]]$Notifiers)
+    if ($null -eq $Notifiers) { return '' }
+    $i = 0
+    foreach ($n in @($Notifiers)) {
+        $i++
+        if ($n -isnot [pscustomobject]) {
+            return ('Notifier {0} is not a valid object.' -f $i)
+        }
+        $type = ''
+        if ($n.PSObject.Properties['Type']) { $type = ([string]$n.Type).Trim() }
+        if ($type -notin @('ntfy', 'webhook')) {
+            return ('Notifier {0} has unknown type "{1}" (expected ntfy or webhook).' -f $i, ([string]$n.Type))
+        }
+        if ($type -eq 'ntfy') {
+            $server = ''
+            if ($n.PSObject.Properties['Server']) { $server = ([string]$n.Server).Trim() }
+            $topic = ''
+            if ($n.PSObject.Properties['Topic']) { $topic = ([string]$n.Topic).Trim() }
+            if (-not $server -or -not $topic) {
+                return ('ntfy notifier {0} requires Server and Topic.' -f $i)
+            }
+            if ($n.PSObject.Properties['Priority'] -and $n.Priority) {
+                $p = Get-PSDKGuiParsedNumber -Text ([string]$n.Priority)
+                if (-not $p.Ok -or $p.Value -ne [math]::Round($p.Value) -or
+                    $p.Value -lt 1 -or $p.Value -gt 5) {
+                    return ('ntfy notifier {0} Priority must be a whole number from 1 to 5.' -f $i)
+                }
+            }
+        }
+        else {
+            $url = ''
+            if ($n.PSObject.Properties['Url']) { $url = ([string]$n.Url).Trim() }
+            if (-not $url) {
+                return ('webhook notifier {0} requires Url.' -f $i)
+            }
+        }
+    }
+    return ''
+}
+
+function script:Get-PSDKGuiSettingsErrors {
+    # Validates a Settings draft (fieldId -> raw control value). Returns an
+    # ordered hashtable of fieldId -> error message; only fields with errors
+    # appear (empty hashtable = all valid). Pure: no UI, no disk. Ranges and
+    # the allowed set come from the field spec; the canonical service start
+    # types mirror the values the engine's Normalize-PSDKStartType accepts.
+    param(
+        [Parameter(Mandatory)][hashtable]$Draft
+    )
+    $errors = [ordered]@{}
+    $spec = Get-PSDKGuiSettingsFieldSpec
+    $canonicalStartTypes = @('Automatic', 'Manual', 'AutomaticDelayedStart', 'Disabled',
+        'Automatic (Delayed Start)', 'Delayed')
+    foreach ($id in @($spec.Keys)) {
+        if (-not $Draft.Contains($id)) { continue }
+        $field = $spec[$id]
+        $value = $Draft[$id]
+        $msg = ''
+        switch ($field.Kind) {
+            'String' {
+                $msg = ''
+            }
+            'Bool' {
+                if ($value -isnot [bool]) { $msg = 'Expected a true/false value.' }
+            }
+            'Combo' {
+                $v = ([string]$value).Trim()
+                if (@($field.Allowed) -notcontains $v) {
+                    $msg = 'Choose one of: ' + (@($field.Allowed) -join ', ') + '.'
+                }
+            }
+            'Int' {
+                $p = Get-PSDKGuiParsedNumber -Text ([string]$value)
+                if (-not $p.Ok -or $p.Value -ne [math]::Round($p.Value)) {
+                    $msg = 'Enter a whole number.'
+                }
+                elseif ($p.Value -gt [int]::MaxValue -or $p.Value -lt [int]::MinValue) {
+                    # The save path casts Int fields with [int]; a value
+                    # outside the 32-bit range would throw OverflowException
+                    # inside the click handler (probe-verified with '1e10').
+                    $msg = 'Value is out of the supported range.'
+                }
+                elseif ($null -ne $field.Min -and $p.Value -lt $field.Min) {
+                    $msg = ('Must be at least {0}.' -f $field.Min)
+                }
+                elseif ($null -ne $field.Max -and $p.Value -gt $field.Max) {
+                    $msg = ('Must be at most {0}.' -f $field.Max)
+                }
+            }
+            'Double' {
+                $p = Get-PSDKGuiParsedNumber -Text ([string]$value)
+                if (-not $p.Ok) {
+                    $msg = 'Enter a number.'
+                }
+                elseif ($null -ne $field.Min -and $p.Value -lt $field.Min) {
+                    $msg = ('Must be at least {0}.' -f $field.Min)
+                }
+                elseif ($null -ne $field.Max -and $p.Value -gt $field.Max) {
+                    $msg = ('Must be at most {0}.' -f $field.Max)
+                }
+            }
+            'StringList' {
+                $msg = ''
+            }
+            'IntList' {
+                $parsed = ConvertFrom-PSDKGuiIntListText -Text ([string]$value)
+                if (@($parsed.Invalid).Count -gt 0) {
+                    $msg = 'Not a whole number: ' + (@($parsed.Invalid) -join ', ')
+                }
+            }
+            'Services' {
+                foreach ($e in @(ConvertFrom-PSDKGuiServicesText -Text ([string]$value))) {
+                    $st = ([string]$e.StartType).Trim()
+                    if ($st -and ($canonicalStartTypes -notcontains $st)) {
+                        $msg = ('Unknown start type "{0}" for service "{1}". Use one of: {2}.' -f `
+                            $st, ([string]$e.Name), (@($canonicalStartTypes[0..3]) -join ', '))
+                        break
+                    }
+                }
+            }
+            'NotifierList' {
+                $msg = Get-PSDKGuiNotifierDraftError -Notifiers @($value)
+            }
+        }
+        if ($msg) { $errors[$id] = $msg }
+    }
+    return $errors
+}
+
+function script:Get-PSDKGuiConfigValueAtPath {
+    # Reads a dotted-path value from a config object; $null if any hop is
+    # missing. Pure.
+    param(
+        $Config,
+        [Parameter(Mandatory)][string]$Path
+    )
+    if ($null -eq $Config) { return $null }
+    $cursor = $Config
+    foreach ($key in (@($Path -split '\.'))) {
+        $prop = $null
+        if ($cursor -is [pscustomobject]) { $prop = $cursor.PSObject.Properties[$key] }
+        if ($null -eq $prop) { return $null }
+        $cursor = $prop.Value
+    }
+    return $cursor
+}
+
+function script:Set-PSDKGuiConfigValueAtPath {
+    # Sets a dotted-path value in a config object, creating intermediate
+    # pscustomobject sections as needed. Mutates and returns $Config.
+    # Array values are @()-wrapped before assignment (PS 5.1
+    # single-element-scalar trap). Pure apart from building the object.
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][string]$Path,
+        $Value
+    )
+    $parts = @($Path -split '\.')
+    $cursor = $Config
+    for ($i = 0; $i -lt ($parts.Count - 1); $i++) {
+        $key = $parts[$i]
+        $prop = $cursor.PSObject.Properties[$key]
+        if ($null -eq $prop -or $prop.Value -isnot [pscustomobject]) {
+            $new = [pscustomobject]@{ }
+            if ($null -eq $prop) {
+                $cursor | Add-Member -MemberType NoteProperty -Name $key -Value $new
+            }
+            else {
+                $cursor.PSObject.Properties[$key].Value = $new
+            }
+            $cursor = $new
+        }
+        else {
+            $cursor = $prop.Value
+        }
+    }
+    $leaf = $parts[$parts.Count - 1]
+    if ($Value -is [array]) { $Value = @($Value) }
+    $lprop = $cursor.PSObject.Properties[$leaf]
+    if ($null -eq $lprop) {
+        $cursor | Add-Member -MemberType NoteProperty -Name $leaf -Value $Value
+    }
+    else {
+        $cursor.PSObject.Properties[$leaf].Value = $Value
+    }
+    return $Config
+}
+
+function script:Convert-PSDKGuiDraftValueToConfig {
+    # Turns a raw draft value into the typed config value for a field kind.
+    # String/Combo: trimmed string. Bool: bool. Int: [int]. Double: [double].
+    # StringList: string[]. IntList: int[]. Services: object[].
+    # NotifierList: object[]. Array kinds return plainly; call sites @().
+    param($Field, $DraftValue)
+    switch ($Field.Kind) {
+        'String' { return ([string]$DraftValue).Trim() }
+        'Combo' { return ([string]$DraftValue).Trim() }
+        'Bool' { return [bool]$DraftValue }
+        'Int' { $p = Get-PSDKGuiParsedNumber -Text ([string]$DraftValue); return [int][math]::Round($p.Value) }
+        'Double' { $p = Get-PSDKGuiParsedNumber -Text ([string]$DraftValue); return [double]$p.Value }
+        'StringList' { return @(ConvertFrom-PSDKGuiListText -Text ([string]$DraftValue)) }
+        'IntList' { $parsed = ConvertFrom-PSDKGuiIntListText -Text ([string]$DraftValue); return @($parsed.Items) }
+        'Services' { return @(ConvertFrom-PSDKGuiServicesText -Text ([string]$DraftValue)) }
+        'NotifierList' { if ($null -eq $DraftValue) { return @() }; return @($DraftValue) }
+        default { return $DraftValue }
+    }
+}
+
+function script:Set-PSDKGuiConfigDraft {
+    # Applies a Settings draft's edited fields to a config object. $Config
+    # is the raw parsed config.json, or $null when the file does not exist
+    # yet (then a sparse object with only the edited properties is built -
+    # the first-save policy, no full-defaults dump). Only $EditedFields are
+    # written; unknown keys and untouched values in $Config survive.
+    # Returns the config object.
+    param(
+        $Config,
+        [Parameter(Mandatory)][hashtable]$Draft,
+        [Parameter(Mandatory)][string[]]$EditedFields
+    )
+    $spec = Get-PSDKGuiSettingsFieldSpec
+    if ($null -eq $Config) { $Config = [pscustomobject]@{ } }
+    foreach ($id in @($EditedFields)) {
+        if (-not $spec.Contains($id)) { continue }
+        if (-not $Draft.Contains($id)) { continue }
+        $field = $spec[$id]
+        $typed = Convert-PSDKGuiDraftValueToConfig -Field $field -DraftValue $Draft[$id]
+        # Probe-verified trap: a single-element array returned through the
+        # function pipeline is enumerated to a scalar, so the -is [array]
+        # guard in Set-PSDKGuiConfigValueAtPath never fires. Re-wrap by
+        # field kind here so list fields always serialize as JSON arrays.
+        if ($field.Kind -in @('StringList', 'IntList', 'Services', 'NotifierList')) {
+            $typed = @($typed)
+            # An empty list converts to a null-ish value; probe-verified
+            # the re-wrap collapses it to an empty array today, but make
+            # that explicit so a phantom [null] entry can never reach
+            # config.json if the semantics ever differ.
+            if ($typed.Count -eq 1 -and $null -eq $typed[0]) { $typed = @() }
+        }
+        $Config = Set-PSDKGuiConfigValueAtPath -Config $Config -Path $field.Path -Value $typed
+    }
+    return $Config
+}
+
+function script:Write-PSDKGuiConfigFile {
+    # Atomically writes a config object to disk as UTF-8 (no BOM), JSON
+    # depth 6. Durability: a temp file in the same directory is written
+    # first, then moved into place. One-shot backup: the first save that
+    # overwrites an existing file creates config.json.bak via File.Replace
+    # (probe-verified both hosts); later saves use Move-Item -Force and
+    # never re-touch the backup. A missing file gets only the (already
+    # sparse) object. Returns @{ Ok; Error; BackupCreated }.
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)]$Config
+    )
+    $result = [pscustomobject]@{ Ok = $false; Error = ''; BackupCreated = $false }
+    $dir = [System.IO.Path]::GetDirectoryName($Path)
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) {
+        $result.Error = 'Configuration folder does not exist: ' + $dir
+        return $result
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $temp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    $backup = $Path + '.bak'
+    $exists = Test-Path -LiteralPath $Path -PathType Leaf
+    $backupNeeded = $exists -and (-not (Test-Path -LiteralPath $backup -PathType Leaf))
+    try {
+        # Serialization sits inside the try: a ConvertTo-Json failure
+        # (e.g. a non-finite value that slipped past validation) surfaces
+        # as an Error result, not an exception escaping the save handler.
+        $json = ($Config | ConvertTo-Json -Depth 6)
+        [System.IO.File]::WriteAllText($temp, $json, $utf8)
+        if ($backupNeeded) {
+            [System.IO.File]::Replace($temp, $Path, $backup)
+            $result.BackupCreated = $true
+        }
+        else {
+            Move-Item -LiteralPath $temp -Destination $Path -Force
+        }
+        $result.Ok = $true
+    }
+    catch {
+        $result.Error = $_.Exception.Message
+        try { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } } catch { }
+    }
+    return $result
+}
+
+function script:Get-PSDKGuiUnknownKeysIn {
+    # Recursive helper: unknown dotted paths under $Obj versus $Default
+    # (both pscustomobjects). $Prefix is the dotted path so far ('' at the
+    # root). Arrays are not descended into. Returns string[] plainly.
+    param($Obj, $Default, [string]$Prefix)
+    $found = @()
+    if ($Obj -isnot [pscustomobject]) { return $found }
+    foreach ($prop in $Obj.PSObject.Properties) {
+        $name = $prop.Name
+        if ($Prefix) { $path = $Prefix + '.' + $name } else { $path = $name }
+        $defProp = $null
+        if ($Default -is [pscustomobject]) { $defProp = $Default.PSObject.Properties[$name] }
+        if ($null -eq $defProp) {
+            $found += $path
+            continue
+        }
+        if ($prop.Value -is [pscustomobject] -and $defProp.Value -is [pscustomobject]) {
+            $found += @(Get-PSDKGuiUnknownKeysIn -Obj $prop.Value -Default $defProp.Value -Prefix $path)
+        }
+    }
+    return $found
+}
+
+function script:Get-PSDKGuiUnknownKeys {
+    # Unknown dotted paths in $Config versus the default schema. These are
+    # the keys the editor surfaces as "preserved but not recognized".
+    param($Config)
+    if ($null -eq $Config) { return @() }
+    return @(Get-PSDKGuiUnknownKeysIn -Obj $Config -Default (Get-PSDKDefaultConfig) -Prefix '')
+}
+
+function script:Read-PSDKGuiConfigForEditing {
+    # Loads config.json for the Settings editor with the malformed guard.
+    # Returns @{ Exists; Config; Error }:
+    #   missing file  -> Exists=$false, Config=$null, Error=''
+    #   empty file    -> Exists=$true,  Config=$null, Error (defaults used)
+    #   malformed     -> Exists=$true,  Config=$null, Error (save BLOCKED)
+    #   valid object  -> Exists=$true,  Config=$obj,  Error=''
+    param([Parameter(Mandatory)][string]$Path)
+    $result = [pscustomobject]@{ Exists = $false; Config = $null; Error = '' }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return $result
+    }
+    $result.Exists = $true
+    $raw = ''
+    try {
+        $raw = [string](Get-Content -LiteralPath $Path -Raw -ErrorAction Stop)
+    }
+    catch {
+        $result.Error = 'Could not read the config file: ' + $_.Exception.Message
+        return $result
+    }
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        $result.Error = 'The config file is empty; defaults will be used on the next run.'
+        return $result
+    }
+    $obj = $null
+    try {
+        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        $result.Error = 'The config file is not valid JSON: ' + $_.Exception.Message
+        return $result
+    }
+    # Probe-verified quirk: on Windows PowerShell 5.1 the PSObject-wrapped
+    # result of ConvertFrom-Json satisfies '-is [pscustomobject]' even for
+    # a top-level JSON array, so the array case needs its own check.
+    if ($obj -is [array] -or $obj -isnot [pscustomobject]) {
+        $result.Error = 'The config file must contain a single JSON object.'
+        return $result
+    }
+    $result.Config = $obj
+    return $result
+}
+
 function script:Get-PSDKGuiBackgroundRunScript {
     # The background runspace script text for Run Now. The runspace
     # re-imports the module from the deterministic manifest path (the plan
@@ -411,6 +955,54 @@ try {
         } $RunInFlight $RunCompleted $AsyncRetired
     }
 
+    # ---------- M3 settings: module helper wrappers ----------
+    # Same routing pattern as the dashboard wrappers: the script-scoped
+    # helpers live in the module session state, so each wrapper calls
+    # through $script:PSDKModule (no recursion: the wrapper names resolve
+    # in this session state, the module's in its own).
+    function script:Get-PSDKGuiSettingsFieldSpec {
+        & $script:PSDKModule { Get-PSDKGuiSettingsFieldSpec }
+    }
+    function script:Get-PSDKGuiConfigValueAtPath {
+        param($Config, $Path)
+        & $script:PSDKModule { param($c, $p) Get-PSDKGuiConfigValueAtPath -Config $c -Path $p } $Config $Path
+    }
+    function script:ConvertTo-PSDKGuiListText {
+        param($Items)
+        & $script:PSDKModule { param($a) ConvertTo-PSDKGuiListText -Items $a } $Items
+    }
+    function script:ConvertTo-PSDKGuiServicesText {
+        param($Entries)
+        & $script:PSDKModule { param($a) ConvertTo-PSDKGuiServicesText -Entries $a } $Entries
+    }
+    function script:Read-PSDKGuiConfigForEditing {
+        param($Path)
+        & $script:PSDKModule { param($p) Read-PSDKGuiConfigForEditing -Path $p } $Path
+    }
+    function script:Get-PSDKGuiSettingsErrors {
+        param($Draft)
+        & $script:PSDKModule { param($d) Get-PSDKGuiSettingsErrors -Draft $d } $Draft
+    }
+    function script:Set-PSDKGuiConfigDraft {
+        param($Config, $Draft, $EditedFields)
+        & $script:PSDKModule {
+            param($c, $d, $e)
+            Set-PSDKGuiConfigDraft -Config $c -Draft $d -EditedFields $e
+        } $Config $Draft $EditedFields
+    }
+    function script:Write-PSDKGuiConfigFile {
+        param($Path, $Config)
+        & $script:PSDKModule { param($p, $c) Write-PSDKGuiConfigFile -Path $p -Config $c } $Path $Config
+    }
+    function script:Get-PSDKGuiUnknownKeys {
+        param($Config)
+        & $script:PSDKModule { param($c) Get-PSDKGuiUnknownKeys -Config $c } $Config
+    }
+    function script:Get-PSDKGuiNotifierDraftError {
+        param($Notifiers)
+        & $script:PSDKModule { param($n) Get-PSDKGuiNotifierDraftError -Notifiers $n } $Notifiers
+    }
+
     # ---------- controls (resolved by name; no x:Class, no code-behind) ----------
     $script:RunNowButton = $window.FindName('RunNowButton')
     $script:ElapsedText = $window.FindName('ElapsedText')
@@ -423,6 +1015,57 @@ try {
     $script:EmptyState = $window.FindName('EmptyStateText')
     $script:OpenReportButton = $window.FindName('OpenReportButton')
     $script:ReportHintText = $window.FindName('ReportHintText')
+
+    # ---------- M3 settings controls ----------
+    $script:ConfigErrorBorder = $window.FindName('ConfigErrorBorder')
+    $script:ConfigErrorText = $window.FindName('ConfigErrorText')
+    $script:OpenConfigFileButton = $window.FindName('OpenConfigFileButton')
+    $script:UnknownKeysText = $window.FindName('UnknownKeysText')
+    $script:SaveSettingsButton = $window.FindName('SaveSettingsButton')
+    $script:RevertSettingsButton = $window.FindName('RevertSettingsButton')
+    $script:SettingsStatusText = $window.FindName('SettingsStatusText')
+    $script:NotifierList = $window.FindName('NotifierList')
+    $script:NotifierType = $window.FindName('NotifierType')
+    $script:NotifierServer = $window.FindName('NotifierServer')
+    $script:NotifierServerLabel = $window.FindName('NotifierServerLabel')
+    $script:NotifierTopic = $window.FindName('NotifierTopic')
+    $script:NotifierTopicLabel = $window.FindName('NotifierTopicLabel')
+    $script:NotifierPriority = $window.FindName('NotifierPriority')
+    $script:NotifierPriorityLabel = $window.FindName('NotifierPriorityLabel')
+    $script:NotifierUrl = $window.FindName('NotifierUrl')
+    $script:NotifierUrlLabel = $window.FindName('NotifierUrlLabel')
+    $script:NotifierTokenFile = $window.FindName('NotifierTokenFile')
+    $script:UpdateNotifierButton = $window.FindName('UpdateNotifierButton')
+    $script:NotifierErrorText = $window.FindName('NotifierErrorText')
+    $script:AddNtfyButton = $window.FindName('AddNtfyButton')
+    $script:AddWebhookButton = $window.FindName('AddWebhookButton')
+    $script:RemoveNotifierButton = $window.FindName('RemoveNotifierButton')
+
+    # ---------- M3 settings state (UI thread only) ----------
+    # SettingsConfig is the raw parsed config.json ($null when the file is
+    # missing; defaults stand in for display when a field is absent).
+    # NotifierDraft is the live notifier list being edited. SettingsSnapshot
+    # holds the display strings as loaded so dirty detection compares like
+    # with like. SettingsBlocked is $true while a malformed config file
+    # prevents saving.
+    $script:SettingsSpec = Get-PSDKGuiSettingsFieldSpec
+    $script:SettingsControls = @{}
+    $script:SettingsErrorControls = @{}
+    foreach ($id in @($script:SettingsSpec.Keys)) {
+        if ($id -eq 'Notifiers') { continue }
+        $suffix = $id -replace '\.', '_'
+        $ctl = $window.FindName('Fld_' + $suffix)
+        if ($null -eq $ctl) { throw "PSDiagKit GUI settings control not found: Fld_$suffix" }
+        $script:SettingsControls[$id] = $ctl
+        $errCtl = $window.FindName('Err_' + $suffix)
+        if ($null -eq $errCtl) { throw "PSDiagKit GUI settings error control not found: Err_$suffix" }
+        $script:SettingsErrorControls[$id] = $errCtl
+    }
+    $script:SettingsDefaults = Get-PSDKDefaultConfig
+    $script:SettingsConfig = $null
+    $script:NotifierDraft = @()
+    $script:SettingsSnapshot = @{}
+    $script:SettingsBlocked = $false
 
     # ---------- state (UI thread only; never touched by workers) ----------
     $script:RunInFlight = $false
@@ -495,6 +1138,303 @@ try {
             $script:OpenReportButton.IsEnabled = $false
             $script:ReportHintText.Text = 'No report files found yet.'
         }
+    }
+
+    # ---------- M3 settings: form <-> config conversion ----------
+    # Display formatting is invariant-culture and shared by populate, dirty
+    # detection, and the snapshot, so identical values always produce
+    # identical display strings and dirty detection is exact.
+    $script:GetNotifierSummary = {
+        param($Notifier)
+        if ($Notifier -isnot [pscustomobject]) { return '(invalid)' }
+        $type = ''
+        if ($Notifier.PSObject.Properties['Type']) { $type = ([string]$Notifier.Type).Trim().ToLowerInvariant() }
+        $target = ''
+        if ($type -eq 'ntfy') {
+            $server = ''; $topic = ''
+            if ($Notifier.PSObject.Properties['Server']) { $server = ([string]$Notifier.Server).Trim() }
+            if ($Notifier.PSObject.Properties['Topic']) { $topic = ([string]$Notifier.Topic).Trim() }
+            $target = ($server.TrimEnd('/') + '/' + $topic)
+        }
+        elseif ($type -eq 'webhook') {
+            if ($Notifier.PSObject.Properties['Url']) { $target = ([string]$Notifier.Url).Trim() }
+        }
+        if (-not $target) { $target = '(not configured)' }
+        return ($type + ': ' + $target)
+    }
+
+    $script:FormatSettingsDisplay = {
+        param($Field, $Value)
+        if ($null -eq $Value) { return '' }
+        switch ($Field.Kind) {
+            'Bool' { if ([bool]$Value) { return 'True' } else { return 'False' } }
+            'String' { return ([string]$Value).Trim() }
+            'Combo' { return ([string]$Value).Trim() }
+            'Int' {
+                $s = ([string]$Value).Trim()
+                $n = 0.0
+                if ([double]::TryParse($s, [System.Globalization.NumberStyles]::Float,
+                    [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
+                    return $n.ToString('0.######', [System.Globalization.CultureInfo]::InvariantCulture)
+                }
+                return $s
+            }
+            'Double' {
+                $s = ([string]$Value).Trim()
+                $n = 0.0
+                if ([double]::TryParse($s, [System.Globalization.NumberStyles]::Float,
+                    [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
+                    return $n.ToString('0.######', [System.Globalization.CultureInfo]::InvariantCulture)
+                }
+                return $s
+            }
+            'StringList' { return (ConvertTo-PSDKGuiListText -Items @($Value)) }
+            'IntList' {
+                $parts = @()
+                foreach ($i in @($Value)) { $parts += ([string]$i).Trim() }
+                return ($parts -join ', ')
+            }
+            'Services' { return (ConvertTo-PSDKGuiServicesText -Entries @($Value)) }
+            'NotifierList' {
+                $parts = @()
+                foreach ($n in @($Value)) { $parts += (& $script:GetNotifierSummary $n) }
+                return ($parts -join ' | ')
+            }
+            default { return ([string]$Value) }
+        }
+    }
+
+    $script:CollectSettingsDraft = {
+        # Control state -> typed draft values (the shape the module's
+        # Convert-PSDKGuiDraftValueToConfig expects). Bool comes back as a
+        # real [bool] (a 'False' string would coerce to $true).
+        $draft = @{}
+        foreach ($id in @($script:SettingsSpec.Keys)) {
+            $field = $script:SettingsSpec[$id]
+            if ($id -eq 'Notifiers') {
+                $draft[$id] = @($script:NotifierDraft)
+                continue
+            }
+            $ctl = $script:SettingsControls[$id]
+            switch ($field.Kind) {
+                'Bool' { $draft[$id] = [bool]$ctl.IsChecked }
+                'Combo' { $draft[$id] = [string]$ctl.SelectedItem }
+                default { $draft[$id] = [string]$ctl.Text }
+            }
+        }
+        return $draft
+    }
+
+    $script:GetDirtySettingsFields = {
+        # Compares the current form against the load-time snapshot using
+        # the same display formatting on both sides. Returns field ids.
+        $draft = & $script:CollectSettingsDraft
+        $dirty = @()
+        foreach ($id in @($script:SettingsSpec.Keys)) {
+            $field = $script:SettingsSpec[$id]
+            $now = & $script:FormatSettingsDisplay $field $draft[$id]
+            $was = ''
+            if ($script:SettingsSnapshot.Contains($id)) { $was = [string]$script:SettingsSnapshot[$id] }
+            if ($now -cne $was) { $dirty += $id }
+        }
+        return $dirty
+    }
+
+    $script:HasUnsavedSettingsChanges = {
+        if ($script:SettingsBlocked) { return $false }
+        return ((@(& $script:GetDirtySettingsFields)).Count -gt 0)
+    }
+
+    $script:ClearSettingsErrors = {
+        foreach ($id in @($script:SettingsErrorControls.Keys)) {
+            $script:SettingsErrorControls[$id].Text = ''
+        }
+    }
+
+    $script:UpdateUnknownKeysText = {
+        $keys = @()
+        if ($null -ne $script:SettingsConfig) {
+            $keys = @(Get-PSDKGuiUnknownKeys -Config $script:SettingsConfig)
+        }
+        if ($keys.Count -gt 0) {
+            $script:UnknownKeysText.Text = 'Preserved but not recognized: ' + (@($keys) -join ', ')
+            $script:UnknownKeysText.Visibility = [System.Windows.Visibility]::Visible
+        }
+        else {
+            $script:UnknownKeysText.Text = ''
+            $script:UnknownKeysText.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+    }
+
+    $script:RenderNotifierList = {
+        $script:NotifierList.Items.Clear()
+        foreach ($n in @($script:NotifierDraft)) {
+            $null = $script:NotifierList.Items.Add((& $script:GetNotifierSummary $n))
+        }
+    }
+
+    $script:SetNotifierEditorVisibility = {
+        # Type-driven field visibility: ntfy edits Server/Topic/Priority,
+        # webhook edits Url; TokenFile applies to both.
+        param([string]$Type)
+        $vis = [System.Windows.Visibility]::Visible
+        $hid = [System.Windows.Visibility]::Collapsed
+        $isNtfy = ($Type -eq 'ntfy')
+        $isHook = ($Type -eq 'webhook')
+        $script:NotifierServerLabel.Visibility = $(if ($isNtfy) { $vis } else { $hid })
+        $script:NotifierServer.Visibility = $(if ($isNtfy) { $vis } else { $hid })
+        $script:NotifierTopicLabel.Visibility = $(if ($isNtfy) { $vis } else { $hid })
+        $script:NotifierTopic.Visibility = $(if ($isNtfy) { $vis } else { $hid })
+        $script:NotifierPriorityLabel.Visibility = $(if ($isNtfy) { $vis } else { $hid })
+        $script:NotifierPriority.Visibility = $(if ($isNtfy) { $vis } else { $hid })
+        $script:NotifierUrlLabel.Visibility = $(if ($isHook) { $vis } else { $hid })
+        $script:NotifierUrl.Visibility = $(if ($isHook) { $vis } else { $hid })
+    }
+
+    $script:LoadNotifierEditor = {
+        # Fills the editor from the selected draft entry (or clears it).
+        $idx = $script:NotifierList.SelectedIndex
+        if ($idx -lt 0 -or $idx -ge @($script:NotifierDraft).Count) {
+            $script:NotifierType.SelectedIndex = -1
+            $script:NotifierServer.Text = ''
+            $script:NotifierTopic.Text = ''
+            $script:NotifierPriority.Text = ''
+            $script:NotifierUrl.Text = ''
+            $script:NotifierTokenFile.Text = ''
+            & $script:SetNotifierEditorVisibility ''
+            return
+        }
+        $n = @($script:NotifierDraft)[$idx]
+        $type = ''
+        if ($n.PSObject.Properties['Type']) { $type = ([string]$n.Type).Trim() }
+        $script:NotifierType.SelectedItem = $type
+        $server = ''; $topic = ''; $priority = ''; $url = ''; $token = ''
+        if ($n.PSObject.Properties['Server']) { $server = [string]$n.Server }
+        if ($n.PSObject.Properties['Topic']) { $topic = [string]$n.Topic }
+        if ($n.PSObject.Properties['Priority']) { $priority = [string]$n.Priority }
+        if ($n.PSObject.Properties['Url']) { $url = [string]$n.Url }
+        if ($n.PSObject.Properties['TokenFile']) { $token = [string]$n.TokenFile }
+        $script:NotifierServer.Text = $server
+        $script:NotifierTopic.Text = $topic
+        $script:NotifierPriority.Text = $priority
+        $script:NotifierUrl.Text = $url
+        $script:NotifierTokenFile.Text = $token
+        & $script:SetNotifierEditorVisibility $type
+    }
+
+    $script:PopulateSettingsForm = {
+        # Reads config.json and fills every control plus the snapshot.
+        # A missing file populates from defaults (first-save policy writes
+        # only edited fields later); an empty/malformed file shows the
+        # banner and blocks saving.
+        $read = Read-PSDKGuiConfigForEditing -Path $configPath
+        $script:SettingsConfig = $read.Config
+        $script:SettingsBlocked = $false
+        if ($read.Error) {
+            $script:SettingsBlocked = $true
+            $script:ConfigErrorText.Text = $read.Error
+            $script:ConfigErrorBorder.Visibility = [System.Windows.Visibility]::Visible
+            $script:SaveSettingsButton.IsEnabled = $false
+            $script:RevertSettingsButton.IsEnabled = $false
+        }
+        else {
+            $script:ConfigErrorBorder.Visibility = [System.Windows.Visibility]::Collapsed
+            $script:SaveSettingsButton.IsEnabled = $true
+            $script:RevertSettingsButton.IsEnabled = $true
+        }
+        $script:SettingsSnapshot = @{}
+        foreach ($id in @($script:SettingsSpec.Keys)) {
+            $field = $script:SettingsSpec[$id]
+            $value = $null
+            if ($null -ne $script:SettingsConfig) {
+                $value = Get-PSDKGuiConfigValueAtPath -Config $script:SettingsConfig -Path $field.Path
+            }
+            if ($null -eq $value -and $null -ne $script:SettingsDefaults) {
+                $value = Get-PSDKGuiConfigValueAtPath -Config $script:SettingsDefaults -Path $field.Path
+            }
+            $display = & $script:FormatSettingsDisplay $field $value
+            $script:SettingsSnapshot[$id] = $display
+            if ($id -eq 'Notifiers') {
+                $script:NotifierDraft = @($value)
+                & $script:RenderNotifierList
+                & $script:LoadNotifierEditor
+                continue
+            }
+            $ctl = $script:SettingsControls[$id]
+            switch ($field.Kind) {
+                'Bool' { $ctl.IsChecked = [bool]$value }
+                'Combo' {
+                    $items = @($ctl.Items)
+                    if ($items -ccontains $display) { $ctl.SelectedItem = $display }
+                    elseif ($display) {
+                        # Keep a non-conforming configured value visible so
+                        # the user can see it; save validation rejects it.
+                        $null = $ctl.Items.Add($display)
+                        $ctl.SelectedItem = $display
+                    }
+                    else { $ctl.SelectedIndex = -1 }
+                }
+                default { $ctl.Text = $display }
+            }
+        }
+        & $script:ClearSettingsErrors
+        & $script:UpdateUnknownKeysText
+        $script:NotifierErrorText.Text = ''
+        & $script:UpdateSettingsStatus
+    }
+
+    $script:UpdateSettingsStatus = {
+        if (& $script:HasUnsavedSettingsChanges) {
+            $script:SettingsStatusText.Text = 'Unsaved changes'
+        }
+        else {
+            $script:SettingsStatusText.Text = ''
+        }
+    }
+
+    $script:SaveSettings = {
+        # Returns $true when the form is clean or the save succeeded,
+        # $false when validation or the write failed (run prompt aborts).
+        if ($script:SettingsBlocked) { return $false }
+        $draft = & $script:CollectSettingsDraft
+        $errors = Get-PSDKGuiSettingsErrors -Draft $draft
+        & $script:ClearSettingsErrors
+        if (@($errors.Keys).Count -gt 0) {
+            foreach ($id in @($errors.Keys)) {
+                if ($script:SettingsErrorControls.Contains($id)) {
+                    $script:SettingsErrorControls[$id].Text = [string]$errors[$id]
+                }
+                elseif ($id -eq 'Notifiers') {
+                    # The notifier list has no per-field Err_ control;
+                    # surface its message in the editor's error line.
+                    $script:NotifierErrorText.Text = [string]$errors[$id]
+                }
+            }
+            $script:SettingsStatusText.Text = 'Fix the highlighted fields, then save.'
+            return $false
+        }
+        $dirty = @(& $script:GetDirtySettingsFields)
+        if ($dirty.Count -eq 0) {
+            $script:SettingsStatusText.Text = 'No changes to save.'
+            return $true
+        }
+        $newConfig = Set-PSDKGuiConfigDraft -Config $script:SettingsConfig -Draft $draft -EditedFields $dirty
+        $written = Write-PSDKGuiConfigFile -Path $configPath -Config $newConfig
+        if (-not $written.Ok) {
+            $script:SettingsStatusText.Text = ('Save failed: ' + $written.Error)
+            return $false
+        }
+        $script:SettingsConfig = $newConfig
+        & $script:PopulateSettingsForm
+        $msg = 'Settings saved.'
+        if ($written.BackupCreated) { $msg += ' A one-time backup was created (config.json.bak).' }
+        $script:SettingsStatusText.Text = $msg
+        # Report discovery follows the config: refresh it after a save.
+        $cfg = $null
+        try { $cfg = Set-PSDKConfig -Path $configPath -ErrorAction Stop } catch { $cfg = $null }
+        $script:LatestReport = Get-PSDKGuiLatestReport -Config $cfg
+        & $script:SetReportButton
+        return $true
     }
 
     # ---------- Run Now orchestration ----------
@@ -647,7 +1587,25 @@ try {
         $script:Timer.Start()
     }
 
-    $script:RunNowButton.Add_Click({ & $script:StartBackgroundRun })
+    $script:RunNowButton.Add_Click({
+        # M3: a run always uses the config file on disk, so warn before
+        # running when the settings form holds unsaved edits. Yes saves
+        # first (a failed save aborts the run); No runs with the file as
+        # it is; Cancel aborts.
+        if (& $script:HasUnsavedSettingsChanges) {
+            $answer = [System.Windows.MessageBox]::Show(
+                'Settings have unsaved changes. The run uses the settings file on disk. Save now?',
+                'PSDiagKit',
+                [System.Windows.MessageBoxButton]::YesNoCancel,
+                [System.Windows.MessageBoxImage]::Question)
+            if ($answer -eq [System.Windows.MessageBoxResult]::Cancel) { return }
+            if ($answer -eq [System.Windows.MessageBoxResult]::Yes) {
+                $saved = & $script:SaveSettings
+                if (-not $saved) { return }
+            }
+        }
+        & $script:StartBackgroundRun
+    })
 
     # ---------- Open latest report ----------
     $script:OpenReportButton.Add_Click({
@@ -658,6 +1616,168 @@ try {
         catch {
             & $script:SetStatusText ('Could not open the report: ' + $_.Exception.Message)
         }
+    })
+
+    # ---------- M3 settings: event wiring ----------
+    # Seed every combo from the spec's allowed set so the user can switch
+    # values; populate only selects (it adds a non-conforming configured
+    # value for visibility, never the options).
+    foreach ($id in @($script:SettingsSpec.Keys)) {
+        if ($id -eq 'Notifiers') { continue }
+        $field = $script:SettingsSpec[$id]
+        if ($field.Kind -ne 'Combo') { continue }
+        $ctl = $script:SettingsControls[$id]
+        foreach ($allowed in @($field.Allowed)) {
+            if (@($ctl.Items) -cnotcontains $allowed) { $null = $ctl.Items.Add($allowed) }
+        }
+    }
+
+    # Live dirty tracking: any field edit refreshes the status line so the
+    # unsaved-changes indicator (and the Run Now prompt) stay honest.
+    foreach ($id in @($script:SettingsSpec.Keys)) {
+        if ($id -eq 'Notifiers') { continue }
+        $ctl = $script:SettingsControls[$id]
+        if ($ctl -is [System.Windows.Controls.CheckBox]) {
+            $ctl.Add_Click({ & $script:UpdateSettingsStatus })
+        }
+        elseif ($ctl -is [System.Windows.Controls.ComboBox]) {
+            $ctl.Add_SelectionChanged({ & $script:UpdateSettingsStatus })
+        }
+        else {
+            $ctl.Add_TextChanged({ & $script:UpdateSettingsStatus })
+        }
+    }
+
+    $script:SaveSettingsButton.Add_Click({
+        $null = & $script:SaveSettings
+    })
+
+    $script:RevertSettingsButton.Add_Click({
+        & $script:PopulateSettingsForm
+    })
+
+    $script:OpenConfigFileButton.Add_Click({
+        try {
+            Start-Process -FilePath ([string]$configPath) -ErrorAction Stop
+        }
+        catch {
+            $script:ConfigErrorText.Text = ('Could not open the config file: ' + $_.Exception.Message)
+        }
+    })
+
+    # Notifier type options (added in code so the editor stays in step
+    # with the validation rules in the module helpers).
+    $null = $script:NotifierType.Items.Add('ntfy')
+    $null = $script:NotifierType.Items.Add('webhook')
+    $script:NotifierType.Add_SelectionChanged({
+        & $script:SetNotifierEditorVisibility ([string]$script:NotifierType.SelectedItem)
+    })
+    $script:NotifierList.Add_SelectionChanged({
+        & $script:LoadNotifierEditor
+    })
+
+    $script:AddNtfyButton.Add_Click({
+        $script:NotifierDraft += [pscustomobject]@{ Type = 'ntfy'; Server = ''; Topic = ''; Priority = 3 }
+        & $script:RenderNotifierList
+        $script:NotifierList.SelectedIndex = @($script:NotifierDraft).Count - 1
+        $script:NotifierErrorText.Text = ''
+        & $script:UpdateSettingsStatus
+    })
+
+    $script:AddWebhookButton.Add_Click({
+        $script:NotifierDraft += [pscustomobject]@{ Type = 'webhook'; Url = '' }
+        & $script:RenderNotifierList
+        $script:NotifierList.SelectedIndex = @($script:NotifierDraft).Count - 1
+        $script:NotifierErrorText.Text = ''
+        & $script:UpdateSettingsStatus
+    })
+
+    $script:RemoveNotifierButton.Add_Click({
+        $idx = $script:NotifierList.SelectedIndex
+        if ($idx -lt 0 -or $idx -ge @($script:NotifierDraft).Count) { return }
+        $list = @($script:NotifierDraft)
+        $new = @()
+        for ($i = 0; $i -lt $list.Count; $i++) { if ($i -ne $idx) { $new += $list[$i] } }
+        $script:NotifierDraft = $new
+        & $script:RenderNotifierList
+        if ($new.Count -gt 0) {
+            $script:NotifierList.SelectedIndex = [math]::Min($idx, $new.Count - 1)
+        }
+        else {
+            & $script:LoadNotifierEditor
+        }
+        $script:NotifierErrorText.Text = ''
+        & $script:UpdateSettingsStatus
+    })
+
+    $script:UpdateNotifierButton.Add_Click({
+        $idx = $script:NotifierList.SelectedIndex
+        if ($idx -lt 0 -or $idx -ge @($script:NotifierDraft).Count) {
+            $script:NotifierErrorText.Text = 'Select a notifier to update.'
+            return
+        }
+        $type = ([string]$script:NotifierType.SelectedItem).Trim()
+        if ($type -notin @('ntfy', 'webhook')) {
+            $script:NotifierErrorText.Text = 'Choose a type (ntfy or webhook) before updating.'
+            return
+        }
+        $list = @($script:NotifierDraft)
+        $old = $list[$idx]
+        if ($old -isnot [pscustomobject]) {
+            $script:NotifierErrorText.Text = 'The selected notifier is not a valid object.'
+            return
+        }
+        # Start from the existing entry so unknown keys (Click, Enabled,
+        # TokenFile when untouched) survive the update.
+        $updated = [pscustomobject]@{ }
+        foreach ($p in $old.PSObject.Properties) {
+            $null = $updated | Add-Member -MemberType NoteProperty -Name $p.Name -Value $p.Value
+        }
+        # Type-specific fields are rebuilt from the editor; fields that
+        # do not belong to the new type are dropped so a type switch does
+        # not leave stale keys behind.
+        foreach ($key in @('Server', 'Topic', 'Priority', 'Url')) {
+            if ($updated.PSObject.Properties[$key]) { $null = $updated.PSObject.Properties.Remove($key) }
+        }
+        if ($type -eq 'ntfy') {
+            $null = $updated | Add-Member -MemberType NoteProperty -Name Server -Value ([string]$script:NotifierServer.Text).Trim()
+            $null = $updated | Add-Member -MemberType NoteProperty -Name Topic -Value ([string]$script:NotifierTopic.Text).Trim()
+            $pTxt = ([string]$script:NotifierPriority.Text).Trim()
+            if ($pTxt) {
+                $pNum = 0
+                if ([int]::TryParse($pTxt, [ref]$pNum)) {
+                    $null = $updated | Add-Member -MemberType NoteProperty -Name Priority -Value $pNum
+                }
+                else {
+                    # Keep the raw text so save validation reports it.
+                    $null = $updated | Add-Member -MemberType NoteProperty -Name Priority -Value $pTxt
+                }
+            }
+        }
+        else {
+            $null = $updated | Add-Member -MemberType NoteProperty -Name Url -Value ([string]$script:NotifierUrl.Text).Trim()
+        }
+        $tTxt = ([string]$script:NotifierTokenFile.Text).Trim()
+        if ($tTxt) {
+            $null = $updated | Add-Member -MemberType NoteProperty -Name TokenFile -Value $tTxt
+        }
+        elseif ($updated.PSObject.Properties['TokenFile']) {
+            # An empty token-file field clears the setting instead of
+            # silently keeping the old path.
+            $null = $updated.PSObject.Properties.Remove('TokenFile')
+        }
+        if ($updated.PSObject.Properties['Type']) {
+            $updated.PSObject.Properties['Type'].Value = $type
+        }
+        else {
+            $null = $updated | Add-Member -MemberType NoteProperty -Name Type -Value $type
+        }
+        $list[$idx] = $updated
+        $script:NotifierDraft = $list
+        & $script:RenderNotifierList
+        $script:NotifierList.SelectedIndex = $idx
+        $script:NotifierErrorText.Text = ''
+        & $script:UpdateSettingsStatus
     })
 
     # ---------- initial dashboard load ----------
@@ -706,6 +1826,9 @@ try {
 
     $script:LatestReport = Get-PSDKGuiLatestReport -Config $config
     & $script:SetReportButton
+
+    # ---------- initial settings load ----------
+    & $script:PopulateSettingsForm
 
     $window.ShowDialog() | Out-Null
     [pscustomobject]@{ Ok = $true; Error = '' }

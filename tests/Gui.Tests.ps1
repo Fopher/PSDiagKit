@@ -732,3 +732,403 @@ Write-Output 'DONE'
         $r.Output | Should -Match 'INTEG_HASERROR=True'
     }
 }
+
+Describe 'PSDiagKit GUI settings helpers: list and service text' {
+    It 'round-trips comma-separated lists' {
+        # Both conversions run inside ONE module scope: passing the parsed
+        # array back through -ArgumentList splats it into separate
+        # arguments, and param($a) would then bind only the first element.
+        $r = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            $items = @(ConvertFrom-PSDKGuiListText -Text ' a , b ,, c ')
+            $back = ConvertTo-PSDKGuiListText -Items $items
+            @{ Count = $items.Count; Joined = (@($items) -join '|'); Back = $back }
+        }
+        $r.Count | Should -Be 3
+        $r.Joined | Should -Be 'a|b|c'
+        $r.Back | Should -Be 'a, b, c'
+    }
+
+    It 'returns an empty array for blank list text' {
+        $r = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            ConvertFrom-PSDKGuiListText -Text '   '
+        }
+        @($r).Count | Should -Be 0
+    }
+
+    It 'splits integer lists into items and invalid parts' {
+        $r = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($t)
+            ConvertFrom-PSDKGuiIntListText -Text $t
+        } -ArgumentList @('1, 2, x, , 3')
+        (@($r.Items) -join ',') | Should -Be '1,2,3'
+        (@($r.Invalid) -join ',') | Should -Be 'x'
+    }
+
+    It 'parses line-based service text and skips name-less lines' {
+        $r = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($t)
+            ConvertFrom-PSDKGuiServicesText -Text $t
+        } -ArgumentList @("wuauserv=Automatic`nBits`n=BadLine`nw32time = Manual ")
+        @($r).Count | Should -Be 3
+        $r[0].Name | Should -Be 'wuauserv'
+        $r[0].StartType | Should -Be 'Automatic'
+        $r[1].Name | Should -Be 'Bits'
+        $r[1].StartType | Should -Be ''
+        $r[2].Name | Should -Be 'w32time'
+        $r[2].StartType | Should -Be 'Manual'
+    }
+
+    It 'round-trips service text' {
+        # Same splat trap as the list round-trip: keep both conversions
+        # inside one module scope instead of shuttling the array through
+        # -ArgumentList.
+        $r = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            $entries = @(
+                [pscustomobject]@{ Name = 'wuauserv'; StartType = 'Automatic' },
+                [pscustomobject]@{ Name = 'Bits'; StartType = '' }
+            )
+            $text = ConvertTo-PSDKGuiServicesText -Entries $entries
+            $back = @(ConvertFrom-PSDKGuiServicesText -Text $text)
+            @{ Count = $back.Count; N0 = $back[0].Name; S0 = $back[0].StartType;
+               N1 = $back[1].Name; S1 = $back[1].StartType }
+        }
+        $r.Count | Should -Be 2
+        $r.N0 | Should -Be 'wuauserv'
+        $r.S0 | Should -Be 'Automatic'
+        $r.N1 | Should -Be 'Bits'
+        $r.S1 | Should -Be ''
+    }
+}
+
+Describe 'PSDiagKit GUI settings helpers: number parsing and field spec' {
+    It 'parses invariant numbers and rejects junk' {
+        $ok = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($t) Get-PSDKGuiParsedNumber -Text $t
+        } -ArgumentList @('12.5')
+        $ok.Ok | Should -BeTrue
+        $ok.Value | Should -Be 12.5
+        $bad = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($t) Get-PSDKGuiParsedNumber -Text $t
+        } -ArgumentList @('abc')
+        $bad.Ok | Should -BeFalse
+        $blank = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            Get-PSDKGuiParsedNumber -Text '  '
+        }
+        $blank.Ok | Should -BeFalse
+    }
+
+    It 'rejects non-finite numbers (NaN, Infinity, overflow)' {
+        # Probe-verified: 7.x TryParse with NumberStyles.Float accepts
+        # 'nan' and '1e400' (Infinity); both poison JSON serialization or
+        # overflow downstream Int casts, so the parser must reject them
+        # on every host.
+        foreach ($text in @('nan', 'NaN', 'inf', '-inf', '1e400', '-1e400')) {
+            $p = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+                param($t) Get-PSDKGuiParsedNumber -Text $t
+            } -ArgumentList @($text)
+            $p.Ok | Should -BeFalse -Because "'$text' is not a finite number"
+        }
+    }
+
+    It 'rejects whole numbers outside the 32-bit range' {
+        # '1e10' parses as a whole number but would overflow the [int]
+        # cast in the save path (probe-verified: OverflowException).
+        $errs = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($d) Get-PSDKGuiSettingsErrors -Draft $d
+        } -ArgumentList @(@{ 'Logs.RetentionDays' = '1e10' })
+        @($errs.Keys).Count | Should -Be 1
+        $errs['Logs.RetentionDays'] | Should -Match 'out of the supported range'
+        $edge = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($d) Get-PSDKGuiSettingsErrors -Draft $d
+        } -ArgumentList @(@{ 'Logs.RetentionDays' = '2147483647' })
+        @($edge.Keys).Count | Should -Be 0 -Because 'Int32.MaxValue is in range'
+    }
+
+    It 'exposes the full settings field spec' {
+        $spec = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            Get-PSDKGuiSettingsFieldSpec
+        }
+        @($spec.Keys).Count | Should -Be 27
+        $spec['Checks.DiskHealth.Enabled'].Path | Should -Be 'Checks.DiskHealth.Enabled'
+        $spec['Checks.DiskHealth.Enabled'].Kind | Should -Be 'Bool'
+        $spec['Notifiers'].Kind | Should -Be 'NotifierList'
+        $spec['Logs.RetentionDays'].Min | Should -Be 0
+    }
+}
+
+Describe 'PSDiagKit GUI settings helpers: validation' {
+    It 'reports range, combo, integer-list, service, and notifier errors' {
+        $draft = @{
+            'Checks.DiskHealth.FreeSpaceWarnPercent' = '150'
+            'Checks.EventLog.WindowHours' = '0'
+            'Checks.Network.PingTimeoutMs' = 'abc'
+            'Checks.Services.Services' = 'foo=Bogus'
+            'Reports.Format' = 'Pdf'
+            'Notifiers' = @([pscustomobject]@{ Type = 'ntfy' })
+            'Checks.EventLog.IgnoreEventIds' = '1, bad'
+        }
+        $errs = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($d) Get-PSDKGuiSettingsErrors -Draft $d
+        } -ArgumentList @($draft)
+        @($errs.Keys).Count | Should -Be 7
+        $errs['Checks.DiskHealth.FreeSpaceWarnPercent'] | Should -Match 'at most 100'
+        $errs['Checks.EventLog.WindowHours'] | Should -Match 'at least 1'
+        $errs['Checks.Network.PingTimeoutMs'] | Should -Match 'whole number'
+        $errs['Checks.Services.Services'] | Should -Match 'Bogus'
+        $errs['Reports.Format'] | Should -Match 'Html, Markdown, Both'
+        $errs['Notifiers'] | Should -Match 'Server and Topic'
+        $errs['Checks.EventLog.IgnoreEventIds'] | Should -Match 'bad'
+    }
+
+    It 'accepts a valid draft' {
+        $draft = @{
+            'Checks.DiskHealth.FreeSpaceWarnPercent' = '15'
+            'Checks.EventLog.WindowHours' = '24'
+            'Checks.Network.PingTimeoutMs' = '3000'
+            'Checks.Services.Services' = 'wuauserv=Automatic'
+            'Reports.Format' = 'Html'
+            'Notifiers' = @([pscustomobject]@{ Type = 'ntfy'; Server = 'https://x'; Topic = 't'; Priority = 3 })
+        }
+        $errs = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($d) Get-PSDKGuiSettingsErrors -Draft $d
+        } -ArgumentList @($draft)
+        @($errs.Keys).Count | Should -Be 0
+    }
+
+    It 'validates notifier types and required fields' {
+        $cases = @(
+            @{ N = @([pscustomobject]@{ Type = 'ntfy'; Server = 'https://x'; Topic = 't' }); Ok = $true },
+            @{ N = @([pscustomobject]@{ Type = 'ntfy'; Server = 'https://x' }); Ok = $false },
+            @{ N = @([pscustomobject]@{ Type = 'webhook'; Url = 'https://x' }); Ok = $true },
+            @{ N = @([pscustomobject]@{ Type = 'webhook' }); Ok = $false },
+            @{ N = @([pscustomobject]@{ Type = 'pigeon'; Url = 'x' }); Ok = $false },
+            @{ N = @([pscustomobject]@{ Type = 'ntfy'; Server = 'https://x'; Topic = 't'; Priority = 9 }); Ok = $false },
+            @{ N = @(); Ok = $true }
+        )
+        foreach ($c in $cases) {
+            $err = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+                param($n) Get-PSDKGuiNotifierDraftError -Notifiers $n
+            } -ArgumentList @($c.N)
+            if ($c.Ok) { $err | Should -Be '' } else { $err | Should -Not -Be '' }
+        }
+    }
+}
+
+Describe 'PSDiagKit GUI settings helpers: config draft and path' {
+    It 'creates nested paths and wraps single-element arrays' {
+        $cfg = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            $c = Set-PSDKGuiConfigValueAtPath -Config ([pscustomobject]@{ }) -Path 'Checks.DiskHealth.Enabled' -Value $true
+            $c = Set-PSDKGuiConfigValueAtPath -Config $c -Path 'Checks.EventLog.IgnoreEventIds' -Value @('56')
+            $c
+        }
+        (InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($c) Get-PSDKGuiConfigValueAtPath -Config $c -Path 'Checks.DiskHealth.Enabled'
+        } -ArgumentList @($cfg)) | Should -BeTrue
+        $ids = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($c) Get-PSDKGuiConfigValueAtPath -Config $c -Path 'Checks.EventLog.IgnoreEventIds'
+        } -ArgumentList @($cfg)
+        @($ids).Count | Should -Be 1 -Because 'a single-element array must stay an array (PS 5.1 trap)'
+        @($ids)[0] | Should -Be '56'
+    }
+
+    It 'returns null for a missing path' {
+        $r = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            Get-PSDKGuiConfigValueAtPath -Config ([pscustomobject]@{ A = 1 }) -Path 'B.C'
+        }
+        $null -eq $r | Should -BeTrue
+    }
+
+    It 'converts draft values per field kind' {
+        $spec = InModuleScope -ModuleName PSDiagKit -ScriptBlock { Get-PSDKGuiSettingsFieldSpec }
+        $int = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($f, $v) Convert-PSDKGuiDraftValueToConfig -Field $f -DraftValue $v
+        } -ArgumentList @($spec['Logs.RetentionDays'], '30')
+        $int | Should -Be 30
+        $list = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($f, $v) Convert-PSDKGuiDraftValueToConfig -Field $f -DraftValue $v
+        } -ArgumentList @($spec['Checks.DiskHealth.ExcludedDrives'], 'E, F')
+        @($list).Count | Should -Be 2
+        $bool = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($f, $v) Convert-PSDKGuiDraftValueToConfig -Field $f -DraftValue $v
+        } -ArgumentList @($spec['Checks.Services.Enabled'], $true)
+        $bool | Should -BeTrue
+    }
+
+    It 'applies only edited fields and preserves unknown keys' {
+        $raw = '{"ChecksPath":"old","Notifers":"typo","Checks":{"DiskHealth":{"Enabled":true,"FreeSpaceWarnPercent":15}}}'
+        $cfg = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($j, $d, $ed)
+            $o = $j | ConvertFrom-Json
+            Set-PSDKGuiConfigDraft -Config $o -Draft $d -EditedFields $ed
+        } -ArgumentList @($raw, @{ 'Checks.DiskHealth.FreeSpaceWarnPercent' = '20' },
+                @('Checks.DiskHealth.FreeSpaceWarnPercent'))
+        (InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($c) Get-PSDKGuiConfigValueAtPath -Config $c -Path 'Checks.DiskHealth.FreeSpaceWarnPercent'
+        } -ArgumentList @($cfg)) | Should -Be 20
+        (InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($c) Get-PSDKGuiConfigValueAtPath -Config $c -Path 'ChecksPath'
+        } -ArgumentList @($cfg)) | Should -Be 'old' -Because 'untouched values survive'
+        (InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($c) Get-PSDKGuiConfigValueAtPath -Config $c -Path 'Notifers'
+        } -ArgumentList @($cfg)) | Should -Be 'typo' -Because 'unknown keys survive'
+        (InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($c) Get-PSDKGuiConfigValueAtPath -Config $c -Path 'Checks.DiskHealth.Enabled'
+        } -ArgumentList @($cfg)) | Should -BeTrue -Because 'sibling defaults survive'
+    }
+
+    It 'builds a sparse config when no file exists yet' {
+        $cfg = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($d, $ed)
+            Set-PSDKGuiConfigDraft -Config $null -Draft $d -EditedFields $ed
+        } -ArgumentList @(@{ 'ChecksPath' = 'D:\c' }, @('ChecksPath'))
+        ($cfg | ConvertTo-Json -Depth 6 -Compress) | Should -Match 'D:'
+        (InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($c) Get-PSDKGuiConfigValueAtPath -Config $c -Path 'Logs.RetentionDays'
+        } -ArgumentList @($cfg)) | Should -BeNullOrEmpty -Because 'unedited properties are not dumped'
+    }
+
+    It 'keeps single-element list fields as JSON arrays' {
+        # Probe-verified trap: a single-element array returned through the
+        # function pipeline is enumerated to a scalar, so Set-PSDKGuiConfigDraft
+        # re-wraps list-kind values by field kind before assignment.
+        $draft = @{
+            'Checks.EventLog.IgnoreEventIds' = '56'
+            'Checks.Services.Services' = 'wuauserv=Automatic'
+            'Notifiers' = @([pscustomobject]@{ Type = 'ntfy'; Server = 'https://x'; Topic = 't' })
+        }
+        $edited = @('Checks.EventLog.IgnoreEventIds', 'Checks.Services.Services', 'Notifiers')
+        $cfg = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($d, $ed)
+            Set-PSDKGuiConfigDraft -Config $null -Draft $d -EditedFields $ed
+        } -ArgumentList @($draft, $edited)
+        $json = ($cfg | ConvertTo-Json -Depth 6 -Compress)
+        $json | Should -Match '"IgnoreEventIds":\s*\[\s*56\s*\]' -Because 'a single event ID must serialize as an array'
+        $json | Should -Match '"Services":\s*\[\s*\{' -Because 'a single service must serialize as an array'
+        $json | Should -Match '"Notifiers":\s*\[\s*\{' -Because 'a single notifier must serialize as an array'
+        $back = $json | ConvertFrom-Json
+        @($back.Checks.EventLog.IgnoreEventIds).Count | Should -Be 1
+        @($back.Checks.Services.Services).Count | Should -Be 1
+        @($back.Notifiers).Count | Should -Be 1
+    }
+
+    It 'serializes cleared list fields as empty arrays' {
+        # Reviewer-flagged edge (N1): an empty list converts to a null-ish
+        # value; the re-wrap must collapse it to [] and never write a
+        # phantom [null] entry that would block the next save.
+        $draft = @{
+            'Checks.EventLog.IgnoreEventIds' = ''
+            'Checks.Services.Services' = ''
+            'Notifiers' = @()
+        }
+        $edited = @('Checks.EventLog.IgnoreEventIds', 'Checks.Services.Services', 'Notifiers')
+        $cfg = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($d, $ed)
+            Set-PSDKGuiConfigDraft -Config $null -Draft $d -EditedFields $ed
+        } -ArgumentList @($draft, $edited)
+        $json = ($cfg | ConvertTo-Json -Depth 6 -Compress)
+        $json | Should -Match '"IgnoreEventIds":\s*\[\s*\]' -Because 'a cleared list must serialize as []'
+        $json | Should -Match '"Services":\s*\[\s*\]'
+        $json | Should -Match '"Notifiers":\s*\[\s*\]'
+        $json | Should -Not -Match 'null'
+        $back = $json | ConvertFrom-Json
+        @($back.Checks.EventLog.IgnoreEventIds).Count | Should -Be 0
+        @($back.Notifiers).Count | Should -Be 0
+    }
+}
+
+Describe 'PSDiagKit GUI settings helpers: atomic write, unknown keys, load' {
+    It 'writes atomically with a one-shot backup and no BOM' {
+        $dir = Join-Path $TestDrive 'cfgwrite'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $cfgPath = Join-Path $dir 'config.json'
+        $r1 = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($p)
+            Write-PSDKGuiConfigFile -Path $p -Config ([pscustomobject]@{ ChecksPath = 'c1' })
+        } -ArgumentList @($cfgPath)
+        $r1.Ok | Should -BeTrue
+        $r1.BackupCreated | Should -BeFalse -Because 'a first save creates no backup'
+        Test-Path -LiteralPath $cfgPath | Should -BeTrue
+
+        $r2 = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($p)
+            Write-PSDKGuiConfigFile -Path $p -Config ([pscustomobject]@{ ChecksPath = 'c2' })
+        } -ArgumentList @($cfgPath)
+        $r2.Ok | Should -BeTrue
+        $r2.BackupCreated | Should -BeTrue -Because 'the first overwrite backs up'
+        Test-Path -LiteralPath ($cfgPath + '.bak') | Should -BeTrue
+
+        $r3 = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($p)
+            Write-PSDKGuiConfigFile -Path $p -Config ([pscustomobject]@{ ChecksPath = 'c3' })
+        } -ArgumentList @($cfgPath)
+        $r3.Ok | Should -BeTrue
+        $r3.BackupCreated | Should -BeFalse -Because 'the backup is one-shot and must not be re-touched'
+        ([System.IO.File]::ReadAllText($cfgPath)) | Should -Match 'c3'
+        ([System.IO.File]::ReadAllText($cfgPath + '.bak')) | Should -Match 'c1'
+        ([System.IO.File]::ReadAllBytes($cfgPath))[0] | Should -Be 123 -Because 'UTF-8 without BOM'
+    }
+
+    It 'reports a missing config folder' {
+        $r = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($p) Write-PSDKGuiConfigFile -Path $p -Config ([pscustomobject]@{ A = 1 })
+        } -ArgumentList @(Join-Path $TestDrive 'no-such-dir\config.json')
+        $r.Ok | Should -BeFalse
+        $r.Error | Should -Match 'folder does not exist'
+    }
+
+    It 'surfaces unknown keys at every level' {
+        $uk = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($j)
+            $o = $j | ConvertFrom-Json
+            Get-PSDKGuiUnknownKeys -Config $o
+        } -ArgumentList @('{"ChecksPath":"x","Notifers":"typo","Checks":{"DiskHealth":{"Enabled":true,"OldKey":1}}}')
+        ((@($uk) | Sort-Object) -join ',') | Should -Be 'Checks.DiskHealth.OldKey,Notifers'
+    }
+
+    It 'classifies missing, empty, malformed, array, and valid config files' {
+        $dir = Join-Path $TestDrive 'cfgload'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+
+        $missing = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($p) Read-PSDKGuiConfigForEditing -Path $p
+        } -ArgumentList @(Join-Path $dir 'nope.json')
+        $missing.Exists | Should -BeFalse
+        $null -eq $missing.Config | Should -BeTrue
+        $missing.Error | Should -Be ''
+
+        $empty = Join-Path $dir 'empty.json'
+        [System.IO.File]::WriteAllText($empty, '', (New-Object System.Text.UTF8Encoding($false)))
+        $re = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($p) Read-PSDKGuiConfigForEditing -Path $p
+        } -ArgumentList @($empty)
+        $re.Exists | Should -BeTrue
+        $null -eq $re.Config | Should -BeTrue
+        $re.Error | Should -Not -BeNullOrEmpty
+
+        $bad = Join-Path $dir 'bad.json'
+        [System.IO.File]::WriteAllText($bad, '{not json', (New-Object System.Text.UTF8Encoding($false)))
+        $rb = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($p) Read-PSDKGuiConfigForEditing -Path $p
+        } -ArgumentList @($bad)
+        $rb.Exists | Should -BeTrue
+        $null -eq $rb.Config | Should -BeTrue
+        $rb.Error | Should -Not -BeNullOrEmpty
+
+        $arr = Join-Path $dir 'arr.json'
+        [System.IO.File]::WriteAllText($arr, '[1,2]', (New-Object System.Text.UTF8Encoding($false)))
+        $ra = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($p) Read-PSDKGuiConfigForEditing -Path $p
+        } -ArgumentList @($arr)
+        $null -eq $ra.Config | Should -BeTrue
+        $ra.Error | Should -Match 'single JSON object'
+
+        $good = Join-Path $dir 'good.json'
+        [System.IO.File]::WriteAllText($good, '{"ChecksPath":"x"}', (New-Object System.Text.UTF8Encoding($false)))
+        $rg = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($p) Read-PSDKGuiConfigForEditing -Path $p
+        } -ArgumentList @($good)
+        $rg.Exists | Should -BeTrue
+        $null -ne $rg.Config | Should -BeTrue
+        $rg.Error | Should -Be ''
+    }
+}
