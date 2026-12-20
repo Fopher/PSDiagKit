@@ -29,6 +29,7 @@
         'Test-PSDKNetwork'
         'Test-PSDKServices'
         'Test-PSDKUptime'
+        'Show-PSDKGui'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

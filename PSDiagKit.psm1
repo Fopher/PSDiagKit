@@ -35,4 +35,5 @@ Export-ModuleMember -Function @(
     'Test-PSDKNetwork'
     'Test-PSDKServices'
     'Test-PSDKUptime'
+    'Show-PSDKGui'
 )
