@@ -95,8 +95,7 @@
             </Border>
         </Grid>
 
-        <!-- Tabbed layout: Dashboard is the default tab; the Schedule tab
-             is added by a later milestone. -->
+        <!-- Tabbed layout: Dashboard is the default tab. -->
         <TabControl Grid.Row="3">
             <TabItem Header="Dashboard">
                 <Grid>
@@ -692,6 +691,84 @@
                                    Margin="12,0,0,0" VerticalAlignment="Center"
                                    Foreground="#605D58" TextWrapping="Wrap" />
                     </Grid>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Schedule">
+                <Grid Margin="0,8,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Toolbar: refresh + schedule status -->
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="RefreshScheduleButton" Grid.Column="0"
+                                Content="Refresh" Padding="14,6" />
+                        <TextBlock x:Name="ScheduleStatusText" Grid.Column="1" Text=""
+                                   Margin="12,0,0,0" VerticalAlignment="Center"
+                                   Foreground="#605D58" TextWrapping="Wrap" />
+                    </Grid>
+
+                    <!-- Registered-task state (lines) + config-path mismatch warning -->
+                    <GroupBox Grid.Row="1" Header="Scheduled Task" Padding="8,4,8,8" Margin="0,8,0,0">
+                        <StackPanel>
+                            <ItemsControl x:Name="ScheduleStateList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" Margin="0,2,0,2"
+                                                   TextWrapping="Wrap" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="ScheduleMismatchText" Text=""
+                                       Foreground="#7A4B00" TextWrapping="Wrap"
+                                       Margin="0,6,0,0" Visibility="Collapsed" />
+                        </StackPanel>
+                    </GroupBox>
+
+                    <!-- Action row: daily time + install / enable / disable / remove -->
+                    <Grid Grid.Row="2" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="80" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Daily at"
+                                   VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <TextBox x:Name="ScheduleAtText" Grid.Column="1" Text="08:00"
+                                 Padding="4,4" VerticalAlignment="Center" />
+                        <Button x:Name="ScheduleInstallButton" Grid.Column="2"
+                                Content="Install / Update" Padding="14,6"
+                                Margin="10,0,0,0" />
+                        <Button x:Name="ScheduleEnableButton" Grid.Column="3"
+                                Content="Enable" Padding="14,6" Margin="10,0,0,0"
+                                IsEnabled="False" />
+                        <Button x:Name="ScheduleDisableButton" Grid.Column="4"
+                                Content="Disable" Padding="14,6" Margin="10,0,0,0"
+                                IsEnabled="False" />
+                        <Button x:Name="ScheduleRemoveButton" Grid.Column="5"
+                                Content="Remove" Padding="14,6" Margin="10,0,0,0"
+                                IsEnabled="False" />
+                        <TextBlock x:Name="ScheduleHintText" Grid.Column="6" Text=""
+                                   Margin="12,0,0,0" VerticalAlignment="Center"
+                                   Foreground="#605D58" TextWrapping="Wrap" />
+                    </Grid>
+
+                    <!-- Action result / validation line -->
+                    <TextBlock x:Name="ScheduleActionStatusText" Grid.Row="3" Text=""
+                               Margin="0,8,0,0" VerticalAlignment="Top"
+                               Foreground="#605D58" TextWrapping="Wrap" />
                 </Grid>
             </TabItem>
         </TabControl>

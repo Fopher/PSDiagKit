@@ -35,6 +35,10 @@ Useful parameters:
 
 Dry-run first with `-WhatIf` to see exactly what would be registered.
 
+The installer also creates a per-user Start Menu shortcut, `PSDiagKit
+GUI`, that launches the GUI (`Import-Module PSDiagKit; Show-PSDKGui`).
+Re-running the installer updates the shortcut in place.
+
 ## What gets registered
 
 ```text
@@ -88,6 +92,28 @@ any log/report files are left untouched. If the task is stuck and cannot
 be removed, `schtasks /End /TN "PSDiagKit Health Check"` and
 `schtasks /Delete /TN "PSDiagKit Health Check" /F` are the cmd.exe
 fallbacks.
+
+## GUI schedule control
+
+The PSDiagKit GUI (Start Menu shortcut `PSDiagKit GUI`, or
+`Import-Module PSDiagKit; Show-PSDKGui`) manages the same scheduled task
+from its Schedule tab:
+
+- It shows the registered state: task name, state, enabled or disabled,
+  next run time, logon type, daily time, and the config path the task
+  runs with.
+- Install / Update replaces the registration with the daily time and
+  config path shown on the tab (it asks first, because it replaces).
+- Enable and Disable toggle the task; Remove unregisters it (it asks
+  first).
+- When the task's `-ConfigPath` differs from the config the GUI edits,
+  the tab warns: scheduled runs would read the other file, and their
+  results would not appear in the GUI.
+
+The GUI runs the same bundled scripts from the installed module's
+`tools\` folder, so the registration rules above (S4U default,
+Interactive fallback, settings) apply unchanged. A fallback warning
+surfaces in the GUI instead of scrolling past in a console.
 
 ## Manual runs
 

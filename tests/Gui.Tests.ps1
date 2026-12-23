@@ -1448,8 +1448,268 @@ Describe 'PSDiagKit GUI M4: history browse, export shaping, test alert' {
         } -Arguments @($script:GuiXamlPath)
         $r = @($result)[0]
         @($r.Missing).Count | Should -Be 0
-        @($r.Headers) | Should -Be @('Dashboard','Settings','History')
+        @($r.Headers) | Should -Be @('Dashboard','Settings','History','Schedule')
         $r.ExportOn | Should -BeFalse -Because 'no run is selected before the first browse load'
         $r.AlertOn | Should -BeFalse -Because 'the saved config decides; wiring enables it when notifiers exist'
+    }
+}
+
+Describe 'PSDiagKit GUI M5: schedule control helpers' {
+    BeforeAll {
+        # Scheduler mocks for Get-PSDKGuiScheduleState (a module function
+        # since the M5 refactor, so -ModuleName mocks reach it exactly
+        # like the M4 Invoke-RestMethod mock). Flags shape the mock:
+        # $script:M5NotFound throws the CIM not-found error shape (the
+        # FQID was probe-verified against a real missing task on 5.1 and
+        # 7.x), $script:M5Denied throws an access-denied failure, and
+        # $script:M5NullTask returns $null (defensive path).
+        Mock Get-ScheduledTask -ModuleName PSDiagKit {
+            param($TaskName)
+            if ($script:M5NotFound) {
+                $er = [System.Management.Automation.ErrorRecord]::New(
+                    [System.InvalidOperationException]::New(
+                        ("No MSFT_ScheduledTask objects found with property 'TaskName' equal to '{0}'." -f $TaskName)),
+                    'CmdletizationQuery_NotFound_TaskName,Get-ScheduledTask',
+                    [System.Management.Automation.ErrorCategory]::ObjectNotFound,
+                    $TaskName)
+                throw $er
+            }
+            if ($script:M5Denied) {
+                throw [System.UnauthorizedAccessException]::New('Access is denied.')
+            }
+            if ($script:M5NullTask) { return $null }
+            $trigger = [pscustomobject]@{ StartBoundary = '2026-12-15T08:00:00-08:00' }
+            $action = [pscustomobject]@{
+                Arguments = ('-NoProfile -NonInteractive -ExecutionPolicy Bypass ' +
+                    '-Command "Import-Module PSDiagKit; Invoke-PSDKCheck -ConfigPath ''C:\psdk cfg\test.json''"')
+            }
+            return [pscustomobject]@{
+                # The real CIM task object has no Enabled property
+                # (probe-verified); the module derives it from State.
+                State     = 'Ready'
+                Principal = [pscustomobject]@{ LogonType = 'S4U' }
+                Actions   = @($action)
+                Triggers  = @($trigger)
+            }
+        }
+        Mock Get-ScheduledTaskInfo -ModuleName PSDiagKit {
+            param($TaskName)
+            return [pscustomobject]@{
+                NextRunTime    = [datetime]'2026-12-24T08:00:00'
+                LastTaskResult = 0
+            }
+        }
+    }
+
+    BeforeEach {
+        $script:M5NotFound = $false
+        $script:M5Denied = $false
+        $script:M5NullTask = $false
+    }
+
+    # Multi-value returns from InModuleScope use a composite object: the
+    # output pipeline unwraps a 1-element comma-wrap and enumerates a
+    # plain array, so array indices would land on the first VALUE instead
+    # of the first element. A single pscustomobject passes through whole.
+
+    It 'recovers the config path from a registered task argument string' {
+        $r = @(InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            $quoted = Get-PSDKGuiTaskConfigPath -Arguments ('-NoProfile -Command "Import-Module PSDiagKit; ' +
+                'Invoke-PSDKCheck -ConfigPath ''C:\psdk cfg\test.json''"')
+            # Install-PSDKTask output for a path containing a single quote:
+            # the inner quote is doubled inside the payload's single quotes.
+            $doubled = Get-PSDKGuiTaskConfigPath -Arguments ("-Command `"Invoke-PSDKCheck -ConfigPath 'C:\d''x.json'`"")
+            $absent = Get-PSDKGuiTaskConfigPath -Arguments '-Command "Import-Module PSDiagKit; Invoke-PSDKCheck"'
+            $empty = Get-PSDKGuiTaskConfigPath -Arguments ''
+            [pscustomobject]@{ Quoted = $quoted; Doubled = $doubled; Absent = $absent; Empty = $empty }
+        })[0]
+        $r.Quoted | Should -Be 'C:\psdk cfg\test.json'
+        # Install-PSDKTask escapes inner single quotes PowerShell-style
+        # (doubled); the helper undoes exactly that.
+        $r.Doubled | Should -Be "C:\d'x.json"
+        $r.Absent | Should -Be ''
+        $r.Empty | Should -Be ''
+    }
+
+    It 'parses the daily time from a trigger StartBoundary' {
+        $r = @(InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            [pscustomobject]@{
+                WithZone = (Get-PSDKGuiTriggerTime -StartBoundary '2026-12-15T08:00:00-08:00')
+                Empty    = (Get-PSDKGuiTriggerTime -StartBoundary '')
+                Garbage  = (Get-PSDKGuiTriggerTime -StartBoundary 'not-a-stamp')
+            }
+        })[0]
+        $r.WithZone | Should -Be '08:00'
+        $r.Empty | Should -Be ''
+        $r.Garbage | Should -Be ''
+    }
+
+    It 'validates the time field the way the registration path does' {
+        $r = @(InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            [pscustomobject]@{
+                Ok    = (Get-PSDKGuiScheduleTimeError -Text '08:00')
+                AmPm  = (Get-PSDKGuiScheduleTimeError -Text '8am')
+                Blank = (Get-PSDKGuiScheduleTimeError -Text '')
+                Bad   = (Get-PSDKGuiScheduleTimeError -Text 'not-a-time')
+            }
+        })[0]
+        $r.Ok | Should -Be ''
+        $r.AmPm | Should -Be ''
+        [string]$r.Blank | Should -Not -BeNullOrEmpty
+        # The error echoes the offending value so the field is fixable.
+        [string]$r.Bad | Should -Match 'not-a-time'
+    }
+
+    It 'compares config paths case-insensitively for the mismatch warning' {
+        $r = @(InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            [pscustomobject]@{
+                Different   = (Get-PSDKGuiScheduleMismatch -TaskConfigPath 'C:\a.json' -GuiConfigPath 'D:\b.json')
+                CaseVariant = (Get-PSDKGuiScheduleMismatch -TaskConfigPath 'C:\a.json' -GuiConfigPath 'c:\A.JSON')
+                Same        = (Get-PSDKGuiScheduleMismatch -TaskConfigPath 'C:\a.json' -GuiConfigPath 'C:\a.json')
+                # An empty task path means "engine default", which the task
+                # resolves at run time exactly like the GUI path: a match.
+                EmptyTask   = (Get-PSDKGuiScheduleMismatch -TaskConfigPath '' -GuiConfigPath 'C:\a.json')
+                EmptyGui    = (Get-PSDKGuiScheduleMismatch -TaskConfigPath 'C:\a.json' -GuiConfigPath '')
+            }
+        })[0]
+        $r.Different | Should -BeTrue
+        $r.CaseVariant | Should -BeFalse
+        $r.Same | Should -BeFalse
+        $r.EmptyTask | Should -BeFalse
+        $r.EmptyGui | Should -BeFalse
+    }
+
+    It 'shapes the not-installed state as a single line' {
+        $r = @(InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            [pscustomobject]@{ Lines = @(ConvertTo-PSDKGuiScheduleStateLines -State $null) }
+        })[0]
+        $lines = @($r.Lines)
+        $lines.Count | Should -Be 1
+        $lines[0] | Should -Match 'No scheduled task named "PSDiagKit Health Check"'
+    }
+
+    It 'shapes an installed state into display lines' {
+        $r = @(InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            $state = [pscustomobject]@{
+                Installed = $true; TaskName = 'PSDiagKit Health Check'; Enabled = $true
+                State = 'Ready'; NextRun = '2026-12-24 08:00'; LogonType = 'S4U'
+                ConfigPath = 'C:\psdk cfg\test.json'; At = '08:00'; Error = ''
+            }
+            $state2 = [pscustomobject]@{
+                Installed = $true; TaskName = 'PSDiagKit Health Check'; Enabled = $false
+                State = 'Disabled'; NextRun = ''; LogonType = 'Interactive'
+                ConfigPath = ''; At = ''; Error = ''
+            }
+            [pscustomobject]@{
+                Lines  = @(ConvertTo-PSDKGuiScheduleStateLines -State $state)
+                Lines2 = @(ConvertTo-PSDKGuiScheduleStateLines -State $state2)
+            }
+        })[0]
+        $lines = @($r.Lines)
+        $lines.Count | Should -Be 6
+        ($lines -join "`n") | Should -Match 'PSDiagKit Health Check'
+        ($lines -join "`n") | Should -Match 'enabled'
+        ($lines -join "`n") | Should -Match '2026-12-24 08:00'
+        ($lines -join "`n") | Should -Match 'S4U'
+        ($lines -join "`n") | Should -Match '08:00'
+        ($lines -join "`n") | Should -Match 'C:\\psdk cfg\\test\.json'
+        $lines2 = @($r.Lines2)
+        ($lines2 -join "`n") | Should -Match 'disabled'
+        ($lines2 -join "`n") | Should -Match 'Next run: unknown'
+        ($lines2 -join "`n") | Should -Match 'Config path: engine default'
+    }
+
+    It 'finds the bundled task scripts under the module tools folder' {
+        $r = @(InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            [pscustomobject]@{
+                Install   = (Get-PSDKGuiBundledTaskScript -Name 'Install-PSDKTask.ps1')
+                Uninstall = (Get-PSDKGuiBundledTaskScript -Name 'Uninstall-PSDKTask.ps1')
+                Missing   = (Get-PSDKGuiBundledTaskScript -Name 'PSDK-DoesNotExist.ps1')
+            }
+        })[0]
+        [string]$r.Install | Should -Match 'tools\\Install-PSDKTask\.ps1$'
+        Test-Path -LiteralPath ([string]$r.Install) | Should -BeTrue
+        [string]$r.Uninstall | Should -Match 'tools\\Uninstall-PSDKTask\.ps1$'
+        Test-Path -LiteralPath ([string]$r.Uninstall) | Should -BeTrue
+        $null -eq $r.Missing | Should -BeTrue -Because 'a missing script must come back as $null, not a throw'
+    }
+
+    It 'shapes a registered task into the schedule state' {
+        $state = InModuleScope -ModuleName PSDiagKit -ScriptBlock { Get-PSDKGuiScheduleState }
+        $state.Installed | Should -BeTrue
+        $state.Enabled | Should -BeTrue -Because 'State Ready is not Disabled'
+        $state.State | Should -Be 'Ready'
+        $state.LogonType | Should -Be 'S4U'
+        $state.ConfigPath | Should -Be 'C:\psdk cfg\test.json'
+        $state.At | Should -Be '08:00'
+        $state.NextRun | Should -Be '2026-12-24 08:00'
+        [string]$state.Error | Should -Be ''
+    }
+
+    It 'treats a missing task as the normal not-installed state' {
+        $script:M5NotFound = $true
+        $state = InModuleScope -ModuleName PSDiagKit -ScriptBlock { Get-PSDKGuiScheduleState }
+        $state.Installed | Should -BeFalse
+        $state.Enabled | Should -BeFalse
+        [string]$state.Error | Should -Be '' -Because 'the normal first-run state is not an error'
+    }
+
+    It 'treats a null task result as not-installed' {
+        $script:M5NullTask = $true
+        $state = InModuleScope -ModuleName PSDiagKit -ScriptBlock { Get-PSDKGuiScheduleState }
+        $state.Installed | Should -BeFalse
+        [string]$state.Error | Should -Be ''
+    }
+
+    It 'surfaces a real scheduler failure as an error' {
+        $script:M5Denied = $true
+        $state = InModuleScope -ModuleName PSDiagKit -ScriptBlock { Get-PSDKGuiScheduleState }
+        $state.Installed | Should -BeFalse
+        [string]$state.Error | Should -Not -BeNullOrEmpty
+        $state.Error | Should -Match 'Access is denied'
+    }
+
+    It 'schedule controls resolve in the window XAML' {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+        $result = Invoke-PSDKGuiSTA -ScriptBlock {
+            param($path)
+            $ErrorActionPreference = 'Stop'
+            $text = [System.IO.File]::ReadAllText($path)
+            $window = [System.Windows.Markup.XamlReader]::Parse($text)
+            $missing = @()
+            foreach ($n in @(
+                'RefreshScheduleButton', 'ScheduleStatusText', 'ScheduleStateList',
+                'ScheduleMismatchText', 'ScheduleAtText', 'ScheduleInstallButton',
+                'ScheduleEnableButton', 'ScheduleDisableButton', 'ScheduleRemoveButton',
+                'ScheduleHintText', 'ScheduleActionStatusText'
+            )) {
+                if ($null -eq $window.FindName($n)) { $missing += $n }
+            }
+            $tabControl = $null
+            foreach ($child in $window.Content.Children) {
+                if ($child -is [System.Windows.Controls.TabControl]) { $tabControl = $child }
+            }
+            $headers = @()
+            foreach ($t in @($tabControl.Items)) {
+                if ($t -is [System.Windows.Controls.TabItem]) { $headers += [string]$t.Header }
+            }
+            [pscustomobject]@{
+                Missing   = $missing
+                Headers   = $headers
+                InstallOn = [bool]$window.FindName('ScheduleInstallButton').IsEnabled
+                EnableOn  = [bool]$window.FindName('ScheduleEnableButton').IsEnabled
+                DisableOn = [bool]$window.FindName('ScheduleDisableButton').IsEnabled
+                RemoveOn  = [bool]$window.FindName('ScheduleRemoveButton').IsEnabled
+                AtText    = [string]$window.FindName('ScheduleAtText').Text
+            }
+        } -Arguments @($script:GuiXamlPath)
+        $r = @($result)[0]
+        @($r.Missing).Count | Should -Be 0
+        @($r.Headers) | Should -Be @('Dashboard', 'Settings', 'History', 'Schedule')
+        $r.InstallOn | Should -BeTrue -Because 'install can always register or replace'
+        $r.EnableOn | Should -BeFalse -Because 'the registered state decides; wiring enables it when installed and disabled'
+        $r.DisableOn | Should -BeFalse -Because 'the registered state decides; wiring enables it when installed and enabled'
+        $r.RemoveOn | Should -BeFalse -Because 'the registered state decides; wiring enables it when installed'
+        $r.AtText | Should -Be '08:00'
     }
 }

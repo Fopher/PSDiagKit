@@ -944,6 +944,170 @@ function script:ConvertTo-PSDKGuiAlertStatusLines {
     return $lines
 }
 
+# ---------- M5 schedule control: pure helpers ----------
+# Same conventions as M2-M4: array-returning helpers return PLAINLY and
+# call sites @()-wrap; labels use InvariantCulture. The task name matches
+# tools\Install-PSDKTask.ps1's default so the GUI manages the same task
+# the dogfood script registers.
+
+$script:PSDKGuiScheduleTaskName = 'PSDiagKit Health Check'
+
+function script:Get-PSDKGuiTaskConfigPath {
+    # Recovers the -ConfigPath value from a registered task's argument
+    # string. Install-PSDKTask.ps1 embeds it PowerShell-style (single
+    # quotes, inner single quotes doubled) inside the -Command payload;
+    # an absent or empty value means the task runs with the engine
+    # default config, which callers treat as a match (see
+    # Get-PSDKGuiScheduleMismatch).
+    param([string]$Arguments = '')
+    if (-not $Arguments) { return '' }
+    $m = [regex]::Match($Arguments, "-ConfigPath\s+'((?:[^']|'')*)'")
+    if (-not $m.Success) { return '' }
+    return $m.Groups[1].Value.Replace("''", "'")
+}
+
+function script:Get-PSDKGuiTriggerTime {
+    # Recovers the HH:mm daily start time from a task trigger's
+    # StartBoundary ('2026-12-15T08:00:00-08:00' style). Returns ''
+    # when no time is present so the caller can keep its default.
+    param([string]$StartBoundary = '')
+    if (-not $StartBoundary) { return '' }
+    $m = [regex]::Match($StartBoundary, 'T(\d{2}:\d{2})')
+    if (-not $m.Success) { return '' }
+    return $m.Groups[1].Value
+}
+
+function script:Get-PSDKGuiScheduleTimeError {
+    # Validates the GUI time field. The registration path hands -At to
+    # New-ScheduledTaskTrigger, which accepts any format Get-Date
+    # understands; the GUI mirrors that contract so an unparseable value
+    # becomes a field-level error instead of a bundled-script throw.
+    param([string]$Text = '')
+    $t = ([string]$Text).Trim()
+    if (-not $t) { return 'Enter a daily start time, for example 08:00.' }
+    $parsed = [datetime]::MinValue
+    if (-not [datetime]::TryParse($t, [ref]$parsed)) {
+        return ("'{0}' is not a time or date/time value." -f $t)
+    }
+    return ''
+}
+
+function script:Get-PSDKGuiScheduleMismatch {
+    # True when the registered task's config path differs from the GUI
+    # config path. An empty task path means "engine default": the task
+    # resolves it at run time exactly like Get-PSDKGuiConfigPath does,
+    # so it is a match, not a mismatch. Comparison is case-insensitive
+    # (Windows path semantics).
+    param([string]$TaskConfigPath = '', [string]$GuiConfigPath = '')
+    if (-not $TaskConfigPath) { return $false }
+    if (-not $GuiConfigPath) { return $false }
+    return (-not [string]::Equals($TaskConfigPath, $GuiConfigPath,
+        [System.StringComparison]::OrdinalIgnoreCase))
+}
+
+function script:ConvertTo-PSDKGuiScheduleStateLines {
+    # Shapes the schedule state object into display lines. Returns
+    # PLAINLY; call sites @()-wrap (M2 convention). The state comes from
+    # the runspace's Get-PSDKGuiScheduleState wrapper; the config-path
+    # mismatch renders as its own warning control, not as a line here.
+    param($State)
+    $lines = @()
+    $name = $script:PSDKGuiScheduleTaskName
+    if ($null -eq $State -or -not $State.Installed) {
+        $lines += ('No scheduled task named "{0}" is registered.' -f $name)
+        return $lines
+    }
+    $lines += ('Task "{0}": registered, state {1}.' -f $name, ([string]$State.State))
+    $enabledText = 'disabled'
+    if ($State.Enabled) { $enabledText = 'enabled' }
+    $lines += ('Status: {0}.' -f $enabledText)
+    $next = ([string]$State.NextRun).Trim()
+    if ($next) { $lines += ('Next run: {0}.' -f $next) }
+    else { $lines += 'Next run: unknown.' }
+    $logon = ([string]$State.LogonType).Trim()
+    if ($logon) { $lines += ('Logon type: {0}.' -f $logon) }
+    $at = ([string]$State.At).Trim()
+    if ($at) { $lines += ('Daily at {0}.' -f $at) }
+    $cfg = ([string]$State.ConfigPath).Trim()
+    if ($cfg) { $lines += ('Config path: {0}.' -f $cfg) }
+    else { $lines += 'Config path: engine default.' }
+    return $lines
+}
+
+function script:Get-PSDKGuiBundledTaskScript {
+    # Path of a task script bundled under the module's tools\ folder (the
+    # M5 installer change). Resolved from the module root captured at
+    # dot-source time, so both the repo clone and an installed copy work.
+    # Returns $null when the file is absent (a partial skeleton) so the
+    # UI handlers can report instead of throwing. Lives in module scope
+    # because $script:PSDKGuiModuleRoot is not visible in the GUI
+    # runspace's script scope.
+    param([Parameter(Mandatory)][string]$Name)
+    $candidate = Join-Path $script:PSDKGuiModuleRoot ('tools\' + $Name)
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    return $null
+}
+
+function script:Get-PSDKGuiScheduleState {
+    # Reads the PSDiagKit scheduled task for the Schedule tab. "Not
+    # registered" is the normal first-run state and returns a clean
+    # not-installed shape; a real scheduler problem surfaces as Error so
+    # the window renders instead of crashing. The catch matches the CIM
+    # not-found error id (probe-verified identical on 5.1 and 7.x). The
+    # Enabled property does not exist on the CIM task object (also
+    # probe-verified), so the enabled state derives from State:
+    # Disable-ScheduledTask sets it to 'Disabled'. NextRunTime is local
+    # wall clock (probe-verified).
+    $taskName = $script:PSDKGuiScheduleTaskName
+    $state = [pscustomobject]@{
+        Installed = $false; TaskName = $taskName; Enabled = $false
+        State = ''; NextRun = ''; LogonType = ''; ConfigPath = ''
+        At = ''; Error = ''
+    }
+    if (-not (Get-Command -Name 'Get-ScheduledTask' -ErrorAction SilentlyContinue)) {
+        $state.Error = 'The ScheduledTasks module is not available on this host.'
+        return $state
+    }
+    try {
+        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -match 'CmdletizationQuery_NotFound') {
+            return $state
+        }
+        $state.Error = $_.Exception.Message
+        return $state
+    }
+    if (-not $task) { return $state }
+    $state.Installed = $true
+    $state.Enabled = ([string]$task.State -ne 'Disabled')
+    $state.State = [string]$task.State
+    $state.LogonType = [string]$task.Principal.LogonType
+    $taskArgs = ''
+    if (@($task.Actions).Count -gt 0) { $taskArgs = [string]$task.Actions[0].Arguments }
+    $state.ConfigPath = Get-PSDKGuiTaskConfigPath -Arguments $taskArgs
+    if (@($task.Triggers).Count -gt 0) {
+        $sb = ''
+        if ($null -ne $task.Triggers[0].PSObject.Properties['StartBoundary']) {
+            $sb = [string]$task.Triggers[0].StartBoundary
+        }
+        $state.At = Get-PSDKGuiTriggerTime -StartBoundary $sb
+    }
+    try {
+        $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop
+        # The MinValue guard covers a task that will never run again.
+        if ($info -and $null -ne $info.NextRunTime -and
+            $info.NextRunTime -gt [datetime]::MinValue) {
+            $state.NextRun = $info.NextRunTime.ToString('yyyy-MM-dd HH:mm',
+                [System.Globalization.CultureInfo]::InvariantCulture)
+        }
+    }
+    catch {
+        # Best effort: the state lines render without a next-run value.
+    }
+    return $state
+}
+
 function script:Get-PSDKGuiBackgroundRunScript {
     # The background runspace script text for Run Now. The runspace
     # re-imports the module from the deterministic manifest path (the plan
@@ -1157,6 +1321,45 @@ try {
         & $script:PSDKModule { param($a) ConvertTo-PSDKGuiAlertStatusLines -AlertResults $a } $AlertResults
     }
 
+    # ---------- M5 schedule control: module helper wrappers ----------
+    # Same routing pattern as the earlier milestones. The scheduler query
+    # and the bundled-script locator live here too: they support the
+    # UI-thread handlers and run against Task Scheduler in-process.
+    function script:Get-PSDKGuiTaskConfigPath {
+        param($Arguments)
+        & $script:PSDKModule { param($a) Get-PSDKGuiTaskConfigPath -Arguments $a } $Arguments
+    }
+    function script:Get-PSDKGuiTriggerTime {
+        param($StartBoundary)
+        & $script:PSDKModule { param($s) Get-PSDKGuiTriggerTime -StartBoundary $s } $StartBoundary
+    }
+    function script:Get-PSDKGuiScheduleTimeError {
+        param($Text)
+        & $script:PSDKModule { param($t) Get-PSDKGuiScheduleTimeError -Text $t } $Text
+    }
+    function script:Get-PSDKGuiScheduleMismatch {
+        param($TaskConfigPath, $GuiConfigPath)
+        & $script:PSDKModule {
+            param($t, $g)
+            Get-PSDKGuiScheduleMismatch -TaskConfigPath $t -GuiConfigPath $g
+        } $TaskConfigPath $GuiConfigPath
+    }
+    function script:ConvertTo-PSDKGuiScheduleStateLines {
+        param($State)
+        & $script:PSDKModule { param($s) ConvertTo-PSDKGuiScheduleStateLines -State $s } $State
+    }
+    # Get-PSDKGuiBundledTaskScript / Get-PSDKGuiScheduleState are module
+    # functions (the first needs module-scope $script:PSDKGuiModuleRoot;
+    # the second is unit-testable with -ModuleName scheduler mocks), so
+    # the runspace only routes to them.
+    function script:Get-PSDKGuiBundledTaskScript {
+        param($Name)
+        & $script:PSDKModule { param($n) Get-PSDKGuiBundledTaskScript -Name $n } $Name
+    }
+    function script:Get-PSDKGuiScheduleState {
+        & $script:PSDKModule { Get-PSDKGuiScheduleState }
+    }
+
     # ---------- controls (resolved by name; no x:Class, no code-behind) ----------
     $script:RunNowButton = $window.FindName('RunNowButton')
     $script:ElapsedText = $window.FindName('ElapsedText')
@@ -1207,6 +1410,19 @@ try {
     $script:ExportStatusText = $window.FindName('ExportStatusText')
     $script:TestAlertButton = $window.FindName('TestAlertButton')
     $script:TestAlertStatusText = $window.FindName('TestAlertStatusText')
+
+    # ---------- M5 schedule controls ----------
+    $script:RefreshScheduleButton = $window.FindName('RefreshScheduleButton')
+    $script:ScheduleStatusText = $window.FindName('ScheduleStatusText')
+    $script:ScheduleStateList = $window.FindName('ScheduleStateList')
+    $script:ScheduleMismatchText = $window.FindName('ScheduleMismatchText')
+    $script:ScheduleAtText = $window.FindName('ScheduleAtText')
+    $script:ScheduleInstallButton = $window.FindName('ScheduleInstallButton')
+    $script:ScheduleEnableButton = $window.FindName('ScheduleEnableButton')
+    $script:ScheduleDisableButton = $window.FindName('ScheduleDisableButton')
+    $script:ScheduleRemoveButton = $window.FindName('ScheduleRemoveButton')
+    $script:ScheduleHintText = $window.FindName('ScheduleHintText')
+    $script:ScheduleActionStatusText = $window.FindName('ScheduleActionStatusText')
 
     # ---------- M3 settings state (UI thread only) ----------
     # SettingsConfig is the raw parsed config.json ($null when the file is
@@ -1803,6 +2019,185 @@ try {
         }
     }
 
+    # ---------- M5 schedule control ----------
+    # State (UI thread only): ScheduleState is the shaped object from
+    # Get-PSDKGuiScheduleState. Handlers re-read the state after every
+    # mutation so the lines and button states never drift from Task
+    # Scheduler. All task mutations run synchronously on this STA thread
+    # (registration is fast); the acting button disables for the duration
+    # so a double-click cannot race.
+
+    $script:ScheduleState = $null
+
+    $script:SetScheduleButtons = {
+        param($State)
+        # Install is always available (it replaces a stale registration);
+        # enable/disable/remove follow the registered state.
+        $installed = ($null -ne $State -and $State.Installed)
+        $script:ScheduleEnableButton.IsEnabled = ($installed -and -not $State.Enabled)
+        $script:ScheduleDisableButton.IsEnabled = ($installed -and $State.Enabled)
+        $script:ScheduleRemoveButton.IsEnabled = $installed
+    }
+
+    $script:RefreshSchedule = {
+        # Re-reads Task Scheduler and re-renders the state lines, the
+        # config-path mismatch warning, the time field (seeded from the
+        # registered trigger), and the button states. $configPath is the
+        # GUI's own config path (runspace arg); the mismatch comparison
+        # uses it as the reference.
+        $state = Get-PSDKGuiScheduleState
+        $script:ScheduleState = $state
+        if ($state.Error) {
+            $script:ScheduleStatusText.Text = ('Schedule state unavailable: ' + $state.Error)
+            $script:ScheduleStateList.ItemsSource = @()
+            $script:ScheduleMismatchText.Text = ''
+            $script:ScheduleMismatchText.Visibility = [System.Windows.Visibility]::Collapsed
+            & $script:SetScheduleButtons $null
+            return
+        }
+        $script:ScheduleStateList.ItemsSource = @(ConvertTo-PSDKGuiScheduleStateLines -State $state)
+        $mismatch = $false
+        if ($state.Installed) {
+            $mismatch = Get-PSDKGuiScheduleMismatch -TaskConfigPath ([string]$state.ConfigPath) `
+                -GuiConfigPath ([string]$configPath)
+        }
+        if ($mismatch) {
+            $script:ScheduleMismatchText.Text = ('Warning: the scheduled task uses a different config file than this GUI (' + [string]$state.ConfigPath + '). Results the task writes will not appear here. Install / Update from this GUI to align them.')
+            $script:ScheduleMismatchText.Visibility = [System.Windows.Visibility]::Visible
+        }
+        else {
+            $script:ScheduleMismatchText.Text = ''
+            $script:ScheduleMismatchText.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+        $at = ([string]$state.At).Trim()
+        if ($state.Installed -and $at) {
+            # Seed the time field from the registered trigger so a refresh
+            # never shows a stale or default time.
+            $script:ScheduleAtText.Text = $at
+        }
+        & $script:SetScheduleButtons $state
+        if ($state.Installed) {
+            $script:ScheduleStatusText.Text = 'Schedule state refreshed.'
+        }
+        else {
+            $script:ScheduleStatusText.Text = 'No PSDiagKit scheduled task is registered.'
+        }
+    }
+
+    $script:InvokeBundledTaskScript = {
+        param([string]$ScriptName, [string[]]$ScriptArgs)
+        # Runs a bundled task script from the module's tools\ folder.
+        # -WarningVariable captures the script's Write-Warning stream (the
+        # S4U-denied fallback notice) so the tab can surface it; the
+        # script's own output lines join the action status. Returns the
+        # combined text, or an error string when the script is missing or
+        # fails.
+        $scriptPath = Get-PSDKGuiBundledTaskScript -Name $ScriptName
+        if (-not $scriptPath) {
+            return ('The bundled script ' + $ScriptName + ' was not found in the module tools folder. Re-run the PSDiagKit installer.')
+        }
+        $warnings = @()
+        $output = @()
+        try {
+            $output = @(& $scriptPath @ScriptArgs -WarningVariable warnings -ErrorAction Stop)
+        }
+        catch {
+            return ('Task script failed: ' + $_.Exception.Message)
+        }
+        $parts = @()
+        $outText = (@($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' '
+        if ($outText) { $parts += $outText }
+        $warnText = (@($warnings | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' '
+        if ($warnText) { $parts += ('Warning: ' + $warnText) }
+        if ($parts.Count -eq 0) { return 'Done.' }
+        return ($parts -join [Environment]::NewLine)
+    }
+
+    $script:InstallScheduledTask = {
+        # Registers (or replaces) the daily task via the bundled script:
+        # -Force replaces a stale registration, -ConfigPath aligns the
+        # task with this GUI's config path, -At carries the validated
+        # time field. Replacing an existing task asks first.
+        $timeError = Get-PSDKGuiScheduleTimeError -Text ([string]$script:ScheduleAtText.Text)
+        if ($timeError) {
+            $script:ScheduleActionStatusText.Text = $timeError
+            return
+        }
+        if ($script:ScheduleState -and $script:ScheduleState.Installed) {
+            $answer = [System.Windows.MessageBox]::Show(
+                'A PSDiagKit scheduled task already exists. Replace it with the daily time and config path shown on this tab?',
+                'PSDiagKit',
+                [System.Windows.MessageBoxButton]::YesNoCancel,
+                [System.Windows.MessageBoxImage]::Question)
+            if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
+        }
+        $script:ScheduleInstallButton.IsEnabled = $false
+        $script:ScheduleActionStatusText.Text = 'Registering the scheduled task...'
+        try {
+            $at = ([string]$script:ScheduleAtText.Text).Trim()
+            $result = & $script:InvokeBundledTaskScript 'Install-PSDKTask.ps1' @(
+                '-At', $at, '-ConfigPath', ([string]$configPath), '-Force')
+            $script:ScheduleActionStatusText.Text = $result
+        }
+        finally {
+            & $script:RefreshSchedule
+            # Defensive: SetScheduleButtons never touches the install
+            # button, but a refresh failure must not leave it disabled.
+            $script:ScheduleInstallButton.IsEnabled = $true
+        }
+    }
+
+    $script:SetScheduledTaskEnabled = {
+        param([bool]$Enable)
+        # Enables or disables the registered task. No bundled script
+        # exists for these verbs, so the ScheduledTasks cmdlets run
+        # directly; a failure surfaces as the action status line.
+        if (-not $script:ScheduleState -or -not $script:ScheduleState.Installed) { return }
+        $label = 'disabled'
+        $button = $script:ScheduleDisableButton
+        if ($Enable) { $label = 'enabled'; $button = $script:ScheduleEnableButton }
+        $button.IsEnabled = $false
+        $taskName = [string]$script:ScheduleState.TaskName
+        try {
+            if ($Enable) {
+                $null = Enable-ScheduledTask -TaskName $taskName -ErrorAction Stop
+            }
+            else {
+                $null = Disable-ScheduledTask -TaskName $taskName -ErrorAction Stop
+            }
+            $script:ScheduleActionStatusText.Text = ('Scheduled task ' + $label + '.')
+        }
+        catch {
+            $script:ScheduleActionStatusText.Text = ('Task change failed: ' + $_.Exception.Message)
+        }
+        finally {
+            & $script:RefreshSchedule
+        }
+    }
+
+    $script:RemoveScheduledTask = {
+        # Removes the registered task via the bundled uninstall script
+        # (it stops a running task before unregistering). Destructive, so
+        # a YesNoCancel confirmation precedes it; the module and config
+        # are left untouched by the script.
+        if (-not $script:ScheduleState -or -not $script:ScheduleState.Installed) { return }
+        $answer = [System.Windows.MessageBox]::Show(
+            'Remove the PSDiagKit scheduled task? The module and its settings stay installed.',
+            'PSDiagKit',
+            [System.Windows.MessageBoxButton]::YesNoCancel,
+            [System.Windows.MessageBoxImage]::Question)
+        if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
+        $script:ScheduleRemoveButton.IsEnabled = $false
+        $script:ScheduleActionStatusText.Text = 'Removing the scheduled task...'
+        try {
+            $result = & $script:InvokeBundledTaskScript 'Uninstall-PSDKTask.ps1' @()
+            $script:ScheduleActionStatusText.Text = $result
+        }
+        finally {
+            & $script:RefreshSchedule
+        }
+    }
+
     # ---------- Run Now orchestration ----------
     # The background script's final act is always $dispatcher.BeginInvoke
     # with a summary hashtable, even on failure, so the callback is the
@@ -2178,6 +2573,29 @@ try {
         & $script:SendTestAlert
     })
 
+    # ---------- M5 schedule event wiring ----------
+    $script:ScheduleHintText.Text = 'Install / Update replaces the registration with the daily time and config path shown on this tab.'
+
+    $script:RefreshScheduleButton.Add_Click({
+        & $script:RefreshSchedule
+    })
+
+    $script:ScheduleInstallButton.Add_Click({
+        & $script:InstallScheduledTask
+    })
+
+    $script:ScheduleEnableButton.Add_Click({
+        & $script:SetScheduledTaskEnabled $true
+    })
+
+    $script:ScheduleDisableButton.Add_Click({
+        & $script:SetScheduledTaskEnabled $false
+    })
+
+    $script:ScheduleRemoveButton.Add_Click({
+        & $script:RemoveScheduledTask
+    })
+
     # ---------- initial dashboard load ----------
     $config = $null
     $configError = ''
@@ -2247,6 +2665,12 @@ try {
     $notifierCount = 0
     if ($config -and $config.PSObject.Properties['Notifiers']) { $notifierCount = @($config.Notifiers).Count }
     & $script:SetTestAlertButton $notifierCount
+
+    # ---------- M5 initial load ----------
+    # Read the scheduled-task state once at startup so the tab opens with
+    # real values; a scheduler hiccup degrades to the status line, never
+    # to a startup failure.
+    & $script:RefreshSchedule
 
     $window.ShowDialog() | Out-Null
     [pscustomobject]@{ Ok = $true; Error = '' }

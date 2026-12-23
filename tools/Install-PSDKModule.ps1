@@ -5,7 +5,10 @@
 .DESCRIPTION
     Copies the module runtime (src, checks, PSDiagKit.psd1, PSDiagKit.psm1)
     from this repository into a PowerShell user module path, verifies the copy
-    loads, and prints the commands to run next.
+    loads, bundles the scheduled-task scripts (Install-PSDKTask.ps1 and
+    Uninstall-PSDKTask.ps1) under the installed module's tools\ folder,
+    creates the per-user Start Menu shortcut for the GUI, and prints the
+    commands to run next.
 
     By default the installer targets the module path of the PowerShell session
     you run it from:
@@ -30,6 +33,10 @@
     Install to this exact module folder instead of auto-detecting. Advanced
     and testing use; when set, the installer copies a single module folder to
     this path and ignores shell detection and -Both.
+.PARAMETER ShortcutDirectory
+    Folder for the per-user Start Menu shortcut. Defaults to
+    %APPDATA%\Microsoft\Windows\Start Menu\Programs\PSDiagKit. Override it in
+    tests so assertions never write a real .lnk into the user profile.
 .PARAMETER WhatIf
     Show what would be installed without copying anything.
 .EXAMPLE
@@ -40,7 +47,8 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [switch]$Both,
-    [string]$Destination = ''
+    [string]$Destination = '',
+    [string]$ShortcutDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,11 +59,24 @@ $ErrorActionPreference = 'Stop'
 # it from; there are no relative-path assumptions.
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $runtimeItems = @('src', 'checks', 'PSDiagKit.psd1', 'PSDiagKit.psm1')
+# The scheduled-task scripts are bundled under <module>\tools so the GUI
+# Schedule tab (and manual runs) can invoke them from the installed copy.
+# They must not live in src\ or checks\: PSDiagKit.psm1 dot-sources every
+# file in those two folders at import, and the task scripts are not module
+# functions.
+$taskScriptSourceDir = 'tools'
+$taskScriptItems = @('Install-PSDKTask.ps1', 'Uninstall-PSDKTask.ps1')
 
 $missing = @()
 foreach ($item in $runtimeItems) {
     if (-not (Test-Path -LiteralPath (Join-Path $repoRoot $item))) {
         $missing += $item
+    }
+}
+foreach ($item in $taskScriptItems) {
+    $rel = Join-Path $taskScriptSourceDir $item
+    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot $rel))) {
+        $missing += $rel
     }
 }
 if ($missing.Count -gt 0) {
@@ -78,6 +99,28 @@ function Get-PSDKUserModulePath {
         return (Join-Path $docs 'PowerShell\Modules\PSDiagKit')
     }
     return (Join-Path $docs 'WindowsPowerShell\Modules\PSDiagKit')
+}
+
+function Remove-PSDKInstalledItem {
+    # Deletes one previously installed item from a destination folder.
+    # Junction-safe: Windows PowerShell 5.1 Remove-Item -Recurse can follow
+    # a junction or symlink and delete the link target's contents, so a
+    # reparse point is removed as a link itself and the copy recreates a
+    # real folder.
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $attributes = (Get-Item -LiteralPath $Path -Force).Attributes
+    if ($attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        if (Test-Path -LiteralPath $Path -PathType Container) {
+            [System.IO.Directory]::Delete($Path, $false)
+        }
+        else {
+            [System.IO.File]::Delete($Path)
+        }
+    }
+    else {
+        Remove-Item -LiteralPath $Path -Recurse -Force
+    }
 }
 
 $targets = @()
@@ -133,32 +176,26 @@ foreach ($target in $targets) {
 
     # Clean replace: remove any previously installed runtime items first so a
     # renamed or deleted file cannot linger and still be dot-sourced by the
-    # module loader on the next run.
+    # module loader on the next run. The bundled tools\ folder is cleaned the
+    # same way so a retired task script cannot linger.
     foreach ($item in $runtimeItems) {
-        $path = Join-Path $target $item
-        if (-not (Test-Path -LiteralPath $path)) { continue }
-        $attributes = (Get-Item -LiteralPath $path -Force).Attributes
-        if ($attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-            # Windows PowerShell 5.1 Remove-Item -Recurse can follow a
-            # junction or symlink and delete the link target's contents.
-            # Remove the link itself and let the copy recreate a real folder.
-            if (Test-Path -LiteralPath $path -PathType Container) {
-                [System.IO.Directory]::Delete($path, $false)
-            }
-            else {
-                [System.IO.File]::Delete($path)
-            }
-        }
-        else {
-            Remove-Item -LiteralPath $path -Recurse -Force
-        }
+        Remove-PSDKInstalledItem -Path (Join-Path $target $item)
     }
+    Remove-PSDKInstalledItem -Path (Join-Path $target $taskScriptSourceDir)
 
     # Copy the runtime items fresh. Wrapped so a locked or permission-denied
     # destination produces a clear message instead of a raw stack trace.
     try {
         foreach ($item in $runtimeItems) {
             Copy-Item -LiteralPath (Join-Path $repoRoot $item) -Destination $target -Recurse -Force
+        }
+        # Bundle the scheduled-task scripts under <module>\tools. The module
+        # loader dot-sources src\ and checks\ only, so tools\ is safe.
+        $targetTools = Join-Path $target $taskScriptSourceDir
+        New-Item -ItemType Directory -Path $targetTools -Force | Out-Null
+        foreach ($item in $taskScriptItems) {
+            Copy-Item -LiteralPath (Join-Path $repoRoot (Join-Path $taskScriptSourceDir $item)) `
+                -Destination $targetTools -Force
         }
     }
     catch {
@@ -195,12 +232,58 @@ foreach ($target in $targets) {
     }
 }
 
+# --- Per-user Start Menu shortcut. Created once after the target loop:
+# the shortcut is per-user, not per module path, and -Both must not create
+# two identical .lnk files. Idempotent: Save() overwrites an existing
+# shortcut. A failure here is fatal - the shortcut is part of the promised
+# install outcome, and a raw COM stack trace would not help. ---
+$shortcutDir = $ShortcutDirectory
+if (-not $shortcutDir) {
+    $shortcutDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\PSDiagKit'
+}
+if ($PSCmdlet.ShouldProcess($shortcutDir, 'Create the PSDiagKit GUI Start Menu shortcut')) {
+    try {
+        if (-not (Test-Path -LiteralPath $shortcutDir)) {
+            New-Item -ItemType Directory -Path $shortcutDir -Force | Out-Null
+        }
+        $lnkPath = Join-Path $shortcutDir 'PSDiagKit GUI.lnk'
+        # A local module import needs no -ExecutionPolicy Bypass; the brief
+        # console flash on launch is the accepted trade for a plain
+        # powershell.exe target (the plan locks this command line).
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $null
+        try {
+            $shortcut = $shell.CreateShortcut($lnkPath)
+            $shortcut.TargetPath = 'powershell.exe'
+            $shortcut.Arguments = '-NoProfile -Command "Import-Module PSDiagKit; Show-PSDKGui"'
+            $shortcut.WorkingDirectory = ''
+            $shortcut.Description = 'Open the PSDiagKit diagnostics window'
+            $shortcut.Save()
+        }
+        finally {
+            # Release both COM objects (IShellLink + WScript.Shell); the
+            # shortcut may be unassigned if CreateShortcut threw.
+            if ($null -ne $shortcut) {
+                [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut)
+            }
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+        }
+        Write-Output ("Start Menu shortcut created: {0}" -f $lnkPath)
+    }
+    catch {
+        throw (("Could not create the Start Menu shortcut in {0}: {1} " +
+            'The module files are installed; fix the folder or re-run with ' +
+            '-ShortcutDirectory pointing at a writable location.') -f $shortcutDir, $_.Exception.Message)
+    }
+}
+
 # --- Next steps. Printed always so a -WhatIf run still shows the plan. ---
 Write-Output ''
 Write-Output 'Next steps:'
 Write-Output '  Run a check now:       Import-Module PSDiagKit; Invoke-PSDKCheck'
 Write-Output '  One-off HTML report:   Invoke-PSDKCheck -Report'
-Write-Output '  Schedule daily checks: powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-PSDKTask.ps1'
+Write-Output '  Launch the GUI:        Start Menu -> PSDiagKit -> PSDiagKit GUI'
+Write-Output '  Schedule daily checks: PSDiagKit GUI -> Schedule tab (or run the bundled tools\Install-PSDKTask.ps1)'
 
 if (-not $Destination -and -not $Both) {
     $editionNote = 'Windows PowerShell 5.1'
