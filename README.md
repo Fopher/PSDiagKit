@@ -18,6 +18,8 @@ external module dependencies.
 - Alerts to ntfy and generic webhooks, sent only when at least one check is
   `Warn` or `Fail`.
 - Helper scripts to register or remove a Windows Task Scheduler job.
+- A WPF GUI (`Show-PSDKGui`) with a dashboard, guided settings editor,
+  history and report browser, test alerts, and schedule control.
 - Graceful degradation everywhere: a check that cannot run reports `Skip`
   with an explanation, and a broken custom check never fails the run.
 
@@ -29,7 +31,7 @@ external module dependencies.
 
 ## Get the code
 
-PSDiagKit is not published to the PSGallery in v0.1.0. Download it from
+PSDiagKit is not published to the PSGallery. Download it from
 GitHub, either by cloning or by using **Download ZIP** on the repository
 page:
 
@@ -85,7 +87,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-PSDKModule.p
 
 The installer is idempotent: re-run it after `git pull` to refresh the
 installed copy. It only touches the module folder; logs, reports, and config
-under `%LOCALAPPDATA%\PSDiagKit` are never modified.
+under `%LOCALAPPDATA%\PSDiagKit` are never modified. The installer also
+creates a per-user Start Menu shortcut (**PSDiagKit GUI**) that launches
+the GUI, and bundles the task scripts under the installed module's
+`tools\` folder so the GUI's Schedule tab can run them.
 
 To confirm it worked, open a new shell and load the module by name (no path):
 
@@ -118,6 +123,38 @@ To customize behavior, create `%LOCALAPPDATA%\PSDiagKit\config.json`. Your
 values are deep-merged over the built-in defaults; unknown keys produce a
 warning, and malformed JSON is an error rather than a silent fallback. See
 `examples\config.sample.json` for a complete example.
+
+## GUI
+
+PSDiagKit ships a WPF desktop GUI, `Show-PSDKGui`. Launch it from the
+Start Menu shortcut **PSDiagKit GUI** (created by the installer), or:
+
+```powershell
+Import-Module PSDiagKit
+Show-PSDKGui
+```
+
+The window pairs a header (Run Now with an elapsed indicator), status
+cards, and a footer (Open Latest Report) with four tabs:
+
+- **Dashboard**: one row per check for the latest run, with expandable
+  details.
+- **Settings**: a guided editor for every config section with inline
+  validation, plus the notifiers list with a **Send Test Alert** button
+  that verifies a notifier using a clearly labeled sample payload. Saving
+  is atomic, with a one-shot `.bak` backup on the first overwrite;
+  unknown keys are preserved and surfaced, and a malformed config blocks
+  saving instead of being overwritten.
+- **History**: browse past runs from the JSON-lines logs and export a
+  selected run as HTML, Markdown, or both.
+- **Schedule**: view the registered scheduled task (state, next run, logon
+  type, daily time, and config path), install or update it, enable or
+  disable it, or remove it. It warns when the task's config path differs
+  from the one the GUI edits, so scheduled results always show up here.
+
+The GUI reads and writes the same `%LOCALAPPDATA%\PSDiagKit` data as the
+CLI, so runs started from the GUI and scheduled runs stay consistent.
+Closing the window quits; there is no tray icon and no background process.
 
 ## Built-in checks
 
@@ -170,7 +207,9 @@ examples in `examples\checks`.
 `tools\Install-PSDKTask.ps1` registers a daily Task Scheduler job that runs
 `Import-Module PSDiagKit; Invoke-PSDKCheck`. It prefers a service-account
 registration and falls back to an interactive-logon task when registration is
-denied unelevated. `tools\Uninstall-PSDKTask.ps1` removes it. Details in
+denied unelevated. `tools\Uninstall-PSDKTask.ps1` removes it. The GUI's
+Schedule tab manages the same task: view its state, install or update it,
+enable or disable it, and remove it. Details in
 [docs/SCHEDULING.md](docs/SCHEDULING.md).
 
 ## Development

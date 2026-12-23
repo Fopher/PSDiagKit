@@ -1,6 +1,6 @@
 @{
     RootModule           = 'PSDiagKit.psm1'
-    ModuleVersion        = '0.1.0'
+    ModuleVersion        = '0.2.0'
     GUID                 = 'e3a1c4d2-7b8f-4a6e-9c0d-5f2a8b1d4e73'
     Author               = 'Fopher'
     CompanyName          = ''
