@@ -818,6 +818,132 @@ function script:Read-PSDKGuiConfigForEditing {
     return $result
 }
 
+# ---------- M4 history browsing + test alert: pure helpers ----------
+# Same conventions as M2/M3: array-returning helpers return PLAINLY and
+# call sites @()-wrap; stamps and labels use InvariantCulture so display
+# is identical on every locale.
+
+function script:Get-PSDKGuiRunLabel {
+    # One-line display label for a run in the history list: the UTC start
+    # stamp plus the pass/warn/fail/skip counts, e.g.
+    # '2026-12-20 14:32 UTC - 5 check(s): 3 pass, 1 warn, 1 fail, 1 skip'.
+    param($Run)
+    if ($null -eq $Run) { return '' }
+    $started = [datetime]::MinValue
+    if ($Run.PSObject.Properties['StartedUtc'] -and $null -ne $Run.StartedUtc) {
+        $started = [datetime]$Run.StartedUtc
+    }
+    $results = @()
+    if ($Run.PSObject.Properties['Results']) { $results = @($Run.Results) }
+    $counts = Get-PSDKStatusCounts -Results $results
+    $stamp = $started.ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    return ('{0} UTC - {1} check(s): {2} pass, {3} warn, {4} fail, {5} skip' -f `
+        $stamp, $results.Count, $counts['Pass'], $counts['Warn'], $counts['Fail'], $counts['Skip'])
+}
+
+function script:Get-PSDKGuiHistoryEntries {
+    # Shapes a Get-PSDKGuiRunHistory result for browsing: entries are
+    # NEWEST-FIRST (list index 0 is the newest run) and each pairs the run
+    # with its display label. The malformed-line and examined-file counts
+    # pass through so the tab can surface the visible note. A null history
+    # yields zero entries and zero counts.
+    param($History)
+    $entries = @()
+    $malformed = 0
+    $examined = 0
+    if ($null -ne $History) {
+        if ($History.PSObject.Properties['MalformedLines']) { $malformed = [int]$History.MalformedLines }
+        if ($History.PSObject.Properties['ExaminedFiles']) { $examined = [int]$History.ExaminedFiles }
+        $runs = @()
+        if ($History.PSObject.Properties['Runs']) { $runs = @($History.Runs) }
+        for ($i = $runs.Count - 1; $i -ge 0; $i--) {
+            $entries += [pscustomobject]@{
+                Run   = $runs[$i]
+                Label = (Get-PSDKGuiRunLabel -Run $runs[$i])
+            }
+        }
+    }
+    return [pscustomobject]@{ Entries = $entries; MalformedLines = $malformed; ExaminedFiles = $examined }
+}
+
+function script:Get-PSDKGuiExportBaseName {
+    # Base file name for exporting a historical run: the engine's automatic
+    # report stamp style with a 'psdk-run-' prefix so exported files stay
+    # distinguishable from auto-generated ones. Export-PSDKReport appends
+    # the format extensions (and a collision suffix only for its own
+    # default-name branch).
+    param($Run)
+    $started = [datetime]::MinValue
+    if ($null -ne $Run -and $Run.PSObject.Properties['StartedUtc'] -and $null -ne $Run.StartedUtc) {
+        $started = [datetime]$Run.StartedUtc
+    }
+    return ('psdk-run-' + $started.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))
+}
+
+function script:Get-PSDKGuiExportTitle {
+    # Report title for a historical-run export. The renderers stamp
+    # 'Generated: <UtcNow>' in the header, so the title carries the run's
+    # own start stamp: the exported document states which run it describes.
+    param($Run)
+    $started = [datetime]::MinValue
+    if ($null -ne $Run -and $Run.PSObject.Properties['StartedUtc'] -and $null -ne $Run.StartedUtc) {
+        $started = [datetime]$Run.StartedUtc
+    }
+    $stamp = $started.ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    return ('PSDiagKit Health Report - ' + $stamp + ' UTC')
+}
+
+function script:New-PSDKGuiTestAlertPayload {
+    # Sample payload for the Send Test Alert button. One Pass row plus an
+    # explicit label: a synthetic Warn/Fail row would look like a real
+    # incident in the notification body, and the caller sends with -Force
+    # so the test goes out regardless of statuses. The title label is the
+    # plan's contract phrase. Send-PSDKAlert never writes the log, so a
+    # test row cannot pollute run history.
+    $title = 'PSDiagKit test alert - not a real failure'
+    $results = @(New-PSDKCheckResult -Name 'Test alert' -Status 'Pass' `
+        -Message 'PSDiagKit GUI test notification. No action needed.')
+    return [pscustomobject]@{ Title = $title; Results = $results }
+}
+
+function script:ConvertTo-PSDKGuiAlertStatusLines {
+    # Shapes Send-PSDKAlert per-notifier results into display lines. The
+    # Error strings are already masked by Protect-PSDKSecretText and the
+    # webhook Target is host-only, so the lines are safe to render as-is.
+    # Returns PLAINLY; call sites @()-wrap (M2 convention).
+    param([AllowEmptyCollection()][object[]]$AlertResults = @())
+    $lines = @()
+    foreach ($r in @($AlertResults)) {
+        if ($null -eq $r) { continue }
+        $notifier = ''
+        if ($r.PSObject.Properties['Notifier']) { $notifier = ([string]$r.Notifier).Trim() }
+        $target = ''
+        if ($r.PSObject.Properties['Target']) { $target = ([string]$r.Target).Trim() }
+        $who = ''
+        if ($notifier -and $target) { $who = ($notifier + ' ' + $target) }
+        elseif ($notifier) { $who = $notifier }
+        elseif ($target) { $who = $target }
+        else { $who = 'notifier' }
+        $success = $false
+        if ($r.PSObject.Properties['Success']) { $success = [bool]$r.Success }
+        if ($success) {
+            $code = $null
+            if ($r.PSObject.Properties['StatusCode'] -and $null -ne $r.StatusCode) {
+                $code = [int]$r.StatusCode
+            }
+            if ($null -ne $code) { $lines += ($who + ': sent (HTTP ' + $code + ')') }
+            else { $lines += ($who + ': sent') }
+        }
+        else {
+            $err = ''
+            if ($r.PSObject.Properties['Error']) { $err = ([string]$r.Error).Trim() }
+            if (-not $err) { $err = 'unknown error' }
+            $lines += ($who + ': FAILED - ' + $err)
+        }
+    }
+    return $lines
+}
+
 function script:Get-PSDKGuiBackgroundRunScript {
     # The background runspace script text for Run Now. The runspace
     # re-imports the module from the deterministic manifest path (the plan
@@ -1003,6 +1129,34 @@ try {
         & $script:PSDKModule { param($n) Get-PSDKGuiNotifierDraftError -Notifiers $n } $Notifiers
     }
 
+    # ---------- M4 history + test alert: module helper wrappers ----------
+    # Same routing pattern as the dashboard and settings wrappers.
+    # Export-PSDKReport / Send-PSDKAlert / New-PSDKCheckResult are
+    # exported, so the click handlers call them directly.
+    function script:Get-PSDKGuiRunHistory {
+        param($LogDirectory)
+        & $script:PSDKModule { param($d) Get-PSDKGuiRunHistory -LogDirectory $d } $LogDirectory
+    }
+    function script:Get-PSDKGuiHistoryEntries {
+        param($History)
+        & $script:PSDKModule { param($h) Get-PSDKGuiHistoryEntries -History $h } $History
+    }
+    function script:Get-PSDKGuiExportBaseName {
+        param($Run)
+        & $script:PSDKModule { param($r) Get-PSDKGuiExportBaseName -Run $r } $Run
+    }
+    function script:Get-PSDKGuiExportTitle {
+        param($Run)
+        & $script:PSDKModule { param($r) Get-PSDKGuiExportTitle -Run $r } $Run
+    }
+    function script:New-PSDKGuiTestAlertPayload {
+        & $script:PSDKModule { New-PSDKGuiTestAlertPayload }
+    }
+    function script:ConvertTo-PSDKGuiAlertStatusLines {
+        param($AlertResults)
+        & $script:PSDKModule { param($a) ConvertTo-PSDKGuiAlertStatusLines -AlertResults $a } $AlertResults
+    }
+
     # ---------- controls (resolved by name; no x:Class, no code-behind) ----------
     $script:RunNowButton = $window.FindName('RunNowButton')
     $script:ElapsedText = $window.FindName('ElapsedText')
@@ -1040,6 +1194,19 @@ try {
     $script:AddNtfyButton = $window.FindName('AddNtfyButton')
     $script:AddWebhookButton = $window.FindName('AddWebhookButton')
     $script:RemoveNotifierButton = $window.FindName('RemoveNotifierButton')
+
+    # ---------- M4 history + test alert controls ----------
+    $script:RefreshHistoryButton = $window.FindName('RefreshHistoryButton')
+    $script:HistoryStatusText = $window.FindName('HistoryStatusText')
+    $script:HistoryRunsList = $window.FindName('HistoryRunsList')
+    $script:HistoryEmptyText = $window.FindName('HistoryEmptyText')
+    $script:HistoryDetailList = $window.FindName('HistoryDetailList')
+    $script:HistoryDetailEmptyText = $window.FindName('HistoryDetailEmptyText')
+    $script:HistoryFormatCombo = $window.FindName('HistoryFormatCombo')
+    $script:ExportRunButton = $window.FindName('ExportRunButton')
+    $script:ExportStatusText = $window.FindName('ExportStatusText')
+    $script:TestAlertButton = $window.FindName('TestAlertButton')
+    $script:TestAlertStatusText = $window.FindName('TestAlertStatusText')
 
     # ---------- M3 settings state (UI thread only) ----------
     # SettingsConfig is the raw parsed config.json ($null when the file is
@@ -1089,7 +1256,10 @@ try {
         }
     }
 
-    $script:RenderRows = {
+    # Shared row shaping: the dashboard list and the history details list
+    # bind the same row shape, extracted so the two cannot drift. Plain
+    # return (M2 convention); call sites @()-wrap.
+    $script:BuildRowItems = {
         param($Rows)
         $items = @()
         foreach ($row in @($Rows)) {
@@ -1104,6 +1274,12 @@ try {
                 HasDetails   = (-not [string]::IsNullOrEmpty($detailsJson))
             }
         }
+        return $items
+    }
+
+    $script:RenderRows = {
+        param($Rows)
+        $items = @(& $script:BuildRowItems $Rows)
         $script:CheckList.ItemsSource = $items
         if ($items.Count -gt 0) {
             $script:CheckList.Visibility = [System.Windows.Visibility]::Visible
@@ -1434,7 +1610,197 @@ try {
         try { $cfg = Set-PSDKConfig -Path $configPath -ErrorAction Stop } catch { $cfg = $null }
         $script:LatestReport = Get-PSDKGuiLatestReport -Config $cfg
         & $script:SetReportButton
+        # The test alert follows the saved config too.
+        $notifierCount = 0
+        if ($cfg -and $cfg.PSObject.Properties['Notifiers']) { $notifierCount = @($cfg.Notifiers).Count }
+        & $script:SetTestAlertButton $notifierCount
         return $true
+    }
+
+    # ---------- M4 history browsing + test alert ----------
+    # State (UI thread only): HistoryEntries is the newest-first browse
+    # list from Get-PSDKGuiHistoryEntries; HistoryRuns parallels it
+    # (index-aligned) so a list selection maps back to the run object.
+    $script:HistoryEntries = @()
+    $script:HistoryRuns = @()
+    $script:SelectedHistoryRun = $null
+
+    $script:RenderHistoryDetail = {
+        # Renders the selected run's checks into the details list; an empty
+        # selection shows the hint instead.
+        $items = @()
+        if ($null -ne $script:SelectedHistoryRun) {
+            $rows = @(ConvertTo-PSDKGuiResultRows -Results @($script:SelectedHistoryRun.Results))
+            $items = @(& $script:BuildRowItems $rows)
+        }
+        $script:HistoryDetailList.ItemsSource = $items
+        if ($items.Count -gt 0) {
+            $script:HistoryDetailEmptyText.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+        else {
+            $script:HistoryDetailEmptyText.Visibility = [System.Windows.Visibility]::Visible
+        }
+    }
+
+    $script:RefreshHistory = {
+        # Rebuilds the browse list from the logs on disk. The config is
+        # re-resolved each time (Logs.Path can change under a scheduled
+        # task or CLI edit), the selection resets, and the run/file counts
+        # plus the malformed-line note are surfaced.
+        $cfg = $null
+        $cfgFailed = $false
+        try { $cfg = Set-PSDKConfig -Path $configPath -ErrorAction Stop } catch { $cfg = $null; $cfgFailed = $true }
+        $logDir = Get-PSDKLogDirectory -Config $cfg
+        $history = Get-PSDKGuiRunHistory -LogDirectory $logDir
+        $browse = Get-PSDKGuiHistoryEntries -History $history
+        $script:HistoryEntries = @($browse.Entries)
+        $script:HistoryRuns = @($script:HistoryEntries | ForEach-Object { $_.Run })
+        $script:SelectedHistoryRun = $null
+        $script:HistoryRunsList.Items.Clear()
+        foreach ($entry in $script:HistoryEntries) {
+            $null = $script:HistoryRunsList.Items.Add([string]$entry.Label)
+        }
+        if ($script:HistoryEntries.Count -gt 0) {
+            $script:HistoryEmptyText.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+        else {
+            $script:HistoryEmptyText.Visibility = [System.Windows.Visibility]::Visible
+        }
+        $line = ('{0} run(s) from {1} log file(s).' -f $script:HistoryEntries.Count, $browse.ExaminedFiles)
+        if ($browse.MalformedLines -gt 0) {
+            $line += (' Skipped {0} malformed log line(s).' -f $browse.MalformedLines)
+        }
+        if ($cfgFailed) {
+            $line += ' Config could not be loaded; using the default log folder.'
+        }
+        $script:HistoryStatusText.Text = $line
+        & $script:RenderHistoryDetail
+        $script:ExportRunButton.IsEnabled = $false
+    }
+
+    $script:SetTestAlertButton = {
+        param([int]$NotifierCount)
+        # The button tests the config on disk; with zero notifiers there is
+        # nothing to test, so it stays disabled until one is saved.
+        if ($NotifierCount -gt 0) {
+            $script:TestAlertButton.IsEnabled = $true
+            if ([string]::IsNullOrEmpty([string]$script:TestAlertStatusText.Text)) {
+                $script:TestAlertStatusText.Text = 'Sends a clearly labeled sample notification.'
+            }
+        }
+        else {
+            $script:TestAlertButton.IsEnabled = $false
+            $script:TestAlertStatusText.Text = 'Add and save a notifier to test alert delivery.'
+        }
+    }
+
+    $script:ShowFolderDialog = {
+        # Modal folder picker for the report export (the plan locks
+        # WinForms FolderBrowserDialog; WinForms interop on the STA thread
+        # is apartment-safe under WPF). The assembly loads lazily on first
+        # use so module import and GUI startup never touch WinForms.
+        # Returns the chosen path, or $null when cancelled.
+        try {
+            Add-Type -AssemblyName System.Windows.Forms
+            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+            $dlg.Description = 'Choose the folder for the exported report'
+            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                $p = ([string]$dlg.SelectedPath).Trim()
+                if ($p) { return $p }
+                return $null
+            }
+            return $null
+        }
+        catch {
+            $script:ExportStatusText.Text = ('Folder chooser failed: ' + $_.Exception.Message)
+            return $null
+        }
+    }
+
+    $script:ExportSelectedRun = {
+        # Exports the selected historical run through Export-PSDKReport
+        # (the production renderer is reused as-is). The title carries the
+        # run's own stamp because the renderer would otherwise stamp
+        # 'Generated: UtcNow' with no run identity.
+        if ($null -eq $script:SelectedHistoryRun) { return }
+        $folder = & $script:ShowFolderDialog
+        if (-not $folder) { return }
+        $format = ([string]$script:HistoryFormatCombo.SelectedItem).Trim()
+        if ($format -notin @('Html', 'Markdown', 'Both')) { $format = 'Html' }
+        $base = Get-PSDKGuiExportBaseName -Run $script:SelectedHistoryRun
+        $title = Get-PSDKGuiExportTitle -Run $script:SelectedHistoryRun
+        $target = Join-Path $folder $base
+        try {
+            # Bare assignment: Export-PSDKReport comma-wraps its return, so
+            # @(call) would nest the written-file list one level (same M2
+            # comma-return trap as Send-PSDKAlert).
+            $written = Export-PSDKReport -Results @($script:SelectedHistoryRun.Results) `
+                -Format $format -Path $target -Title $title -ErrorAction Stop
+            $names = (@($written | ForEach-Object { [System.IO.Path]::GetFileName([string]$_) })) -join ', '
+            $script:ExportStatusText.Text = ('Exported to ' + $folder + ': ' + $names)
+        }
+        catch {
+            $script:ExportStatusText.Text = ('Export failed: ' + $_.Exception.Message)
+        }
+    }
+
+    $script:SendTestAlert = {
+        # Sends the clearly labeled sample payload through the saved
+        # notifiers. Unsaved editor edits are offered to be saved first
+        # (same contract as Run Now: the action uses the config on disk).
+        # Per-notifier results render as display lines; the engine masks
+        # secrets before they ever reach this UI.
+        if (& $script:HasUnsavedSettingsChanges) {
+            $answer = [System.Windows.MessageBox]::Show(
+                'Settings have unsaved changes. The test alert uses the settings file on disk. Save now?',
+                'PSDiagKit',
+                [System.Windows.MessageBoxButton]::YesNoCancel,
+                [System.Windows.MessageBoxImage]::Question)
+            if ($answer -eq [System.Windows.MessageBoxResult]::Cancel) { return }
+            if ($answer -eq [System.Windows.MessageBoxResult]::Yes) {
+                $saved = & $script:SaveSettings
+                if (-not $saved) { return }
+            }
+        }
+        $cfg = $null
+        try { $cfg = Set-PSDKConfig -Path $configPath -ErrorAction Stop }
+        catch {
+            $script:TestAlertStatusText.Text = ('Test alert failed: ' + $_.Exception.Message)
+            return
+        }
+        $notifiers = @()
+        if ($cfg -and $cfg.PSObject.Properties['Notifiers']) { $notifiers = @($cfg.Notifiers) }
+        if ($notifiers.Count -eq 0) {
+            $script:TestAlertStatusText.Text = 'No notifiers in the saved settings. Add one, then test again.'
+            return
+        }
+        $payload = New-PSDKGuiTestAlertPayload
+        $script:TestAlertButton.IsEnabled = $false
+        $script:TestAlertStatusText.Text = 'Sending test alert...'
+        try {
+            # Bare assignment: Send-PSDKAlert comma-wraps its return, so
+            # @(call) would nest the result array one level (the M2
+            # comma-return trap; the M4 mocked-webhook test proves it).
+            $results = Send-PSDKAlert -Results $payload.Results -Config $cfg -Title $payload.Title -Force -ErrorAction Stop
+            $lines = @(ConvertTo-PSDKGuiAlertStatusLines -AlertResults @($results))
+            if ($lines.Count -eq 0) {
+                $script:TestAlertStatusText.Text = 'No notifier was eligible to send (check the Enabled flags and types).'
+            }
+            else {
+                $script:TestAlertStatusText.Text = [string]::Join([Environment]::NewLine, $lines)
+            }
+        }
+        catch {
+            $script:TestAlertStatusText.Text = ('Test alert failed: ' + $_.Exception.Message)
+        }
+        finally {
+            # Re-evaluate the enabled state from the resolved config rather
+            # than blindly re-enabling (a settings change could have
+            # removed the notifiers in between).
+            $count = 0
+            if ($cfg -and $cfg.PSObject.Properties['Notifiers']) { $count = @($cfg.Notifiers).Count }
+            & $script:SetTestAlertButton $count
+        }
     }
 
     # ---------- Run Now orchestration ----------
@@ -1544,6 +1910,9 @@ try {
             try { $cfg = Set-PSDKConfig -Path $configPath -ErrorAction Stop } catch { $cfg = $null }
             $script:LatestReport = Get-PSDKGuiLatestReport -Config $cfg
             & $script:SetReportButton
+            # The run just appended to the JSONL log: refresh the history
+            # browse list so the new run shows without a manual refresh.
+            & $script:RefreshHistory
         }
         # BeginInvoke binds a concrete delegate type; an uncast scriptblock
         # cannot bind to its overloads (probe-verified), so cast here.
@@ -1780,6 +2149,35 @@ try {
         & $script:UpdateSettingsStatus
     })
 
+    # ---------- M4 event wiring ----------
+    $script:RefreshHistoryButton.Add_Click({
+        & $script:RefreshHistory
+    })
+
+    $script:HistoryRunsList.Add_SelectionChanged({
+        # ListBox index 0 is the newest run (HistoryEntries order); the
+        # index-aligned HistoryRuns array maps the selection back to the
+        # run object the export uses.
+        $idx = $script:HistoryRunsList.SelectedIndex
+        if ($idx -ge 0 -and $idx -lt @($script:HistoryRuns).Count) {
+            $script:SelectedHistoryRun = $script:HistoryRuns[$idx]
+            $script:ExportRunButton.IsEnabled = $true
+        }
+        else {
+            $script:SelectedHistoryRun = $null
+            $script:ExportRunButton.IsEnabled = $false
+        }
+        & $script:RenderHistoryDetail
+    })
+
+    $script:ExportRunButton.Add_Click({
+        & $script:ExportSelectedRun
+    })
+
+    $script:TestAlertButton.Add_Click({
+        & $script:SendTestAlert
+    })
+
     # ---------- initial dashboard load ----------
     $config = $null
     $configError = ''
@@ -1829,6 +2227,26 @@ try {
 
     # ---------- initial settings load ----------
     & $script:PopulateSettingsForm
+
+    # ---------- M4 initial load ----------
+    # Seed the export-format combo from the allowed set; default the
+    # selection to the configured report format (Html when absent or
+    # non-conforming). Populate the history browse list and set the test
+    # alert button state from the loaded config.
+    foreach ($fmt in @('Html', 'Markdown', 'Both')) {
+        $null = $script:HistoryFormatCombo.Items.Add($fmt)
+    }
+    $fmtDefault = 'Html'
+    if ($config -and $config.PSObject.Properties['Reports'] -and
+        $config.Reports.PSObject.Properties['Format']) {
+        $cfgFmt = ([string]$config.Reports.Format).Trim()
+        if ($cfgFmt -in @('Html', 'Markdown', 'Both')) { $fmtDefault = $cfgFmt }
+    }
+    $script:HistoryFormatCombo.SelectedItem = $fmtDefault
+    & $script:RefreshHistory
+    $notifierCount = 0
+    if ($config -and $config.PSObject.Properties['Notifiers']) { $notifierCount = @($config.Notifiers).Count }
+    & $script:SetTestAlertButton $notifierCount
 
     $window.ShowDialog() | Out-Null
     [pscustomobject]@{ Ok = $true; Error = '' }

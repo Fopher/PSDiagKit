@@ -95,8 +95,8 @@
             </Border>
         </Grid>
 
-        <!-- Tabbed layout: Dashboard is the default tab; later milestones
-             add the Settings, History, and Schedule tabs here. -->
+        <!-- Tabbed layout: Dashboard is the default tab; the Schedule tab
+             is added by a later milestone. -->
         <TabControl Grid.Row="3">
             <TabItem Header="Dashboard">
                 <Grid>
@@ -495,6 +495,7 @@
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,10,0">
                                         <ListBox x:Name="NotifierList" MinHeight="120" />
@@ -548,6 +549,22 @@
                                     <TextBlock x:Name="NotifierErrorText" Grid.Row="1" Grid.Column="0"
                                                Grid.ColumnSpan="2" Margin="0,6,0,0"
                                                Foreground="#C62828" TextWrapping="Wrap" />
+                                    <!-- Test alert: sends a clearly labeled sample
+                                         payload through the saved notifiers; results
+                                         show per notifier, masked by the engine. -->
+                                    <Grid Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="TestAlertButton" Grid.Column="0"
+                                                Content="Send Test Alert"
+                                                Padding="10,4" IsEnabled="False"
+                                                VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TestAlertStatusText" Grid.Column="1" Text=""
+                                                   Margin="12,0,0,0" VerticalAlignment="Center"
+                                                   Foreground="#605D58" TextWrapping="Wrap" />
+                                    </Grid>
                                 </Grid>
                             </GroupBox>
                         </StackPanel>
@@ -565,6 +582,113 @@
                         <Button x:Name="RevertSettingsButton" Grid.Column="1"
                                 Content="Revert" Padding="14,6" Margin="8,0,0,0" />
                         <TextBlock x:Name="SettingsStatusText" Grid.Column="2" Text=""
+                                   Margin="12,0,0,0" VerticalAlignment="Center"
+                                   Foreground="#605D58" TextWrapping="Wrap" />
+                    </Grid>
+                </Grid>
+            </TabItem>
+            <TabItem Header="History">
+                <Grid Margin="0,8,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Toolbar: refresh + discovery status (run/file counts,
+                         malformed-line note) -->
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="RefreshHistoryButton" Grid.Column="0"
+                                Content="Refresh" Padding="14,6" />
+                        <TextBlock x:Name="HistoryStatusText" Grid.Column="1" Text=""
+                                   Margin="12,0,0,0" VerticalAlignment="Center"
+                                   Foreground="#605D58" TextWrapping="Wrap" />
+                    </Grid>
+
+                    <!-- Body: run list (newest first) + selected run details -->
+                    <Grid Grid.Row="1" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="320" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Column="0" Margin="0,0,10,0">
+                            <ListBox x:Name="HistoryRunsList" />
+                            <TextBlock x:Name="HistoryEmptyText"
+                                       Text="No diagnostic runs recorded yet. Use Run Now on the Dashboard to collect the first results."
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Foreground="#605D58" TextWrapping="Wrap" MaxWidth="280"
+                                       Visibility="Collapsed" />
+                        </Grid>
+                        <GroupBox Grid.Column="1" Header="Run Details" Padding="8,4,8,8">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <Grid>
+                                    <ItemsControl x:Name="HistoryDetailList">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,2,0,2">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="170" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Grid.Column="0"
+                                                            Background="{Binding StatusBrush}"
+                                                            CornerRadius="3"
+                                                            Padding="6,2"
+                                                            Margin="0,0,8,0"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Status}"
+                                                                   Foreground="White"
+                                                                   FontSize="11"
+                                                                   FontWeight="SemiBold" />
+                                                    </Border>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Name}"
+                                                               VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Grid.Column="2" Text="{Binding Message}"
+                                                               VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Foreground="#444444"
+                                                               Margin="8,0,8,0" />
+                                                    <TextBlock Grid.Column="3" Text="{Binding DurationText}"
+                                                               Foreground="#605D58"
+                                                               FontSize="11"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock x:Name="HistoryDetailEmptyText"
+                                               Text="Select a run to see its checks."
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               Foreground="#605D58" TextWrapping="Wrap"
+                                               MaxWidth="300" />
+                                </Grid>
+                            </ScrollViewer>
+                        </GroupBox>
+                    </Grid>
+
+                    <!-- Export row: format + folder picker + status -->
+                    <Grid Grid.Row="2" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="120" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Format"
+                                   VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <ComboBox x:Name="HistoryFormatCombo" Grid.Column="1" />
+                        <Button x:Name="ExportRunButton" Grid.Column="2"
+                                Content="Export Report..." Padding="14,6"
+                                Margin="10,0,0,0" IsEnabled="False" />
+                        <TextBlock x:Name="ExportStatusText" Grid.Column="3" Text=""
                                    Margin="12,0,0,0" VerticalAlignment="Center"
                                    Foreground="#605D58" TextWrapping="Wrap" />
                     </Grid>

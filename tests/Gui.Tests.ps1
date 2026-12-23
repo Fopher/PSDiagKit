@@ -1132,3 +1132,324 @@ Describe 'PSDiagKit GUI settings helpers: atomic write, unknown keys, load' {
         $rg.Error | Should -Be ''
     }
 }
+
+Describe 'PSDiagKit GUI M4: history browse, export shaping, test alert' {
+    BeforeAll {
+        # Self-contained copies of the M2 fixture trio (same bodies), so
+        # this Describe also works when run in isolation.
+        function script:Get-GuiTestStamp {
+            param([Parameter(Mandatory)][string]$Iso)
+            return [datetime]::Parse(
+                $Iso,
+                [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::RoundtripKind)
+        }
+
+        function script:New-GuiTestResult {
+            param(
+                [Parameter(Mandatory)][string]$Name,
+                [string]$Status = 'Pass',
+                [string]$Message = '',
+                [datetime]$TimestampUtc = [datetime]::UtcNow,
+                [double]$DurationMs = 1.0,
+                $Details = $null
+            )
+            $r = New-PSDKCheckResult -Name $Name -Status $Status -Message $Message -Details $Details -DurationMs $DurationMs
+            $r.TimestampUtc = $TimestampUtc
+            return $r
+        }
+
+        function script:Set-GuiLogLines {
+            param(
+                [Parameter(Mandatory)][string]$Directory,
+                [Parameter(Mandatory)][string]$FileName,
+                [object[]]$Results = @()
+            )
+            if (-not (Test-Path -LiteralPath $Directory)) {
+                New-Item -ItemType Directory -Path $Directory -Force | Out-Null
+            }
+            $file = Join-Path $Directory $FileName
+            $encoding = New-Object System.Text.UTF8Encoding($false)
+            $lines = @($Results | ForEach-Object { $_ | ConvertTo-Json -Depth 6 -Compress })
+            [System.IO.File]::WriteAllText($file, (($lines -join [Environment]::NewLine) + [Environment]::NewLine), $encoding)
+            return $file
+        }
+
+        # Mocked HTTP for the test-alert integration. -ModuleName is
+        # mandatory: the mocked call happens inside PSDiagKit module code
+        # (Send-PSDKNtfy/Send-PSDKWebhook) and Pester 6 no longer injects
+        # test-scope mocks into module session state. Same shape as
+        # Notifiers.Tests.ps1.
+        Mock Invoke-RestMethod -ModuleName PSDiagKit {
+            param($Uri, $Headers, $Body, $ContentType)
+            $script:M4Calls += @{ Uri = $Uri; Headers = $Headers; Body = $Body; ContentType = $ContentType }
+            if ($null -ne $script:M4ThrowNext) {
+                $t = $script:M4ThrowNext
+                $script:M4ThrowNext = $null
+                throw $t
+            }
+            return @{ ok = $true }
+        }
+    }
+
+    BeforeEach {
+        $script:M4Calls = @()
+        $script:M4ThrowNext = $null
+    }
+
+    It 'labels a run with its UTC stamp and status counts' {
+        $label = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            $stamp = [datetime]::Parse(
+                '2026-12-20T14:32:00Z',
+                [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::RoundtripKind)
+            function script:New-FixResult {
+                param($n, $s)
+                $r = New-PSDKCheckResult -Name $n -Status $s
+                $r.TimestampUtc = $stamp
+                $r
+            }
+            $results = @(
+                (New-FixResult 'A' 'Pass'),
+                (New-FixResult 'B' 'Pass'),
+                (New-FixResult 'C' 'Pass'),
+                (New-FixResult 'D' 'Warn'),
+                (New-FixResult 'E' 'Fail')
+            )
+            $run = New-PSDKGuiRunFromCluster -Results $results
+            Get-PSDKGuiRunLabel -Run $run
+        }
+        $label | Should -Be '2026-12-20 14:32 UTC - 5 check(s): 3 pass, 1 warn, 1 fail, 0 skip'
+    }
+
+    It 'returns an empty label for a null run' {
+        $label = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            Get-PSDKGuiRunLabel -Run $null
+        }
+        $label | Should -Be ''
+    }
+
+    It 'shapes history entries newest-first with labels and counts' {
+        $dir = Join-Path $TestDrive 'm4-logs'
+        $stampOld = Get-GuiTestStamp '2026-12-19T08:00:00Z'
+        $stampNew = Get-GuiTestStamp '2026-12-20T09:15:00Z'
+        $null = Set-GuiLogLines -Directory $dir -FileName 'psdk-20261219.jsonl' -Results @(
+            (New-GuiTestResult -Name 'Old1' -Status 'Pass' -TimestampUtc $stampOld),
+            (New-GuiTestResult -Name 'Old2' -Status 'Warn' -TimestampUtc $stampOld)
+        )
+        $fileNew = Set-GuiLogLines -Directory $dir -FileName 'psdk-20261220.jsonl' -Results @(
+            (New-GuiTestResult -Name 'New1' -Status 'Fail' -TimestampUtc $stampNew),
+            (New-GuiTestResult -Name 'New2' -Status 'Pass' -TimestampUtc $stampNew)
+        )
+        # One malformed raw line so the visible note has something to count.
+        [System.IO.File]::AppendAllText($fileNew, "{not valid json" + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false)))
+        $browse = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($d)
+            $history = Get-PSDKGuiRunHistory -LogDirectory $d
+            Get-PSDKGuiHistoryEntries -History $history
+        } -ArgumentList @($dir)
+        $entries = @($browse.Entries)
+        $entries.Count | Should -Be 2
+        # Newest first: the 2026-12-20 run leads.
+        $entries[0].Label | Should -Be '2026-12-20 09:15 UTC - 2 check(s): 1 pass, 0 warn, 1 fail, 0 skip'
+        $entries[1].Label | Should -Be '2026-12-19 08:00 UTC - 2 check(s): 1 pass, 1 warn, 0 fail, 0 skip'
+        $entries[0].Run.StartedUtc.ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture) | Should -Be '2026-12-20 09:15'
+        $browse.MalformedLines | Should -Be 1
+        $browse.ExaminedFiles | Should -Be 2
+    }
+
+    It 'returns empty entries for a null history' {
+        $browse = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            Get-PSDKGuiHistoryEntries -History $null
+        }
+        @($browse.Entries).Count | Should -Be 0
+        $browse.MalformedLines | Should -Be 0
+        $browse.ExaminedFiles | Should -Be 0
+    }
+
+    It 'shapes a clearly labeled test-alert payload' {
+        $payload = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            New-PSDKGuiTestAlertPayload
+        }
+        $payload.Title | Should -Be 'PSDiagKit test alert - not a real failure'
+        @($payload.Results).Count | Should -Be 1
+        $row = @($payload.Results)[0]
+        $row.Status | Should -Be 'Pass' -Because 'a synthetic Warn/Fail row would look like a real incident'
+        $row.Name | Should -Be 'Test alert'
+        ([string]$row.Message) | Should -Not -Be ''
+    }
+
+    It 'shapes per-notifier alert results into display lines' {
+        $lines = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            $a = [pscustomobject]@{ Notifier = 'ntfy'; Target = 'host/topic'; Success = $true; StatusCode = 200; Error = '' }
+            $b = [pscustomobject]@{ Notifier = 'webhook'; Target = 'example.com'; Success = $true; StatusCode = $null; Error = '' }
+            $c = [pscustomobject]@{ Notifier = 'webhook'; Target = 'example.com'; Success = $false; StatusCode = $null; Error = 'connection refused' }
+            $d = [pscustomobject]@{ Notifier = 'ntfy'; Target = ''; Success = $false; StatusCode = $null; Error = '' }
+            ConvertTo-PSDKGuiAlertStatusLines -AlertResults @($a, $b, $c, $d)
+        }
+        $arr = @($lines)
+        $arr.Count | Should -Be 4
+        $arr[0] | Should -Be 'ntfy host/topic: sent (HTTP 200)'
+        $arr[1] | Should -Be 'webhook example.com: sent'
+        $arr[2] | Should -Be 'webhook example.com: FAILED - connection refused'
+        $arr[3] | Should -Be 'ntfy: FAILED - unknown error'
+    }
+
+    It 'returns no lines for an empty alert result' {
+        $lines = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            ConvertTo-PSDKGuiAlertStatusLines -AlertResults @()
+        }
+        @($lines).Count | Should -Be 0
+    }
+
+    It 'stamps export base names and titles from the run start' {
+        $shaping = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            $stamp = [datetime]::Parse(
+                '2026-12-20T14:32:00Z',
+                [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::RoundtripKind)
+            $r = New-PSDKCheckResult -Name 'A' -Status 'Pass'
+            $r.TimestampUtc = $stamp
+            $run = New-PSDKGuiRunFromCluster -Results @($r)
+            [pscustomobject]@{
+                Base  = (Get-PSDKGuiExportBaseName -Run $run)
+                Title = (Get-PSDKGuiExportTitle -Run $run)
+            }
+        }
+        $shaping.Base | Should -Be 'psdk-run-20261220-143200'
+        $shaping.Title | Should -Be 'PSDiagKit Health Report - 2026-12-20 14:32 UTC'
+    }
+
+    It 'exports a historical run through the production renderer' {
+        $dir = Join-Path $TestDrive 'm4-export'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $stamp = Get-GuiTestStamp '2026-12-20T14:32:00Z'
+        $null = Set-GuiLogLines -Directory $dir -FileName 'psdk-20261220.jsonl' -Results @(
+            (New-GuiTestResult -Name 'DiskHealth' -Status 'Pass' -Message 'all volumes healthy' -TimestampUtc $stamp),
+            (New-GuiTestResult -Name 'Uptime' -Status 'Warn' -Message 'uptime below threshold' -TimestampUtc $stamp),
+            (New-GuiTestResult -Name 'Network' -Status 'Fail' -Message 'ping lost' -TimestampUtc $stamp)
+        )
+        # Mirrors the GUI export path: helper base name + helper title +
+        # the run's own results through Export-PSDKReport.
+        $written = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($drive)
+            $history = Get-PSDKGuiRunHistory -LogDirectory $drive
+            $run = @($history.Runs)[-1]
+            $base = Get-PSDKGuiExportBaseName -Run $run
+            $title = Get-PSDKGuiExportTitle -Run $run
+            $target = Join-Path $drive $base
+            $out = Export-PSDKReport -Results @($run.Results) -Format 'Both' -Path $target -Title $title
+            return ,@($out)
+        } -ArgumentList @($dir)
+        $files = @($written)
+        $files.Count | Should -Be 2
+        $html = Join-Path $dir 'psdk-run-20261220-143200.html'
+        $md = Join-Path $dir 'psdk-run-20261220-143200-markdown.md'
+        Test-Path -LiteralPath $html | Should -BeTrue
+        Test-Path -LiteralPath $md | Should -BeTrue
+        $htmlText = [System.IO.File]::ReadAllText($html)
+        $mdText = [System.IO.File]::ReadAllText($md)
+        $htmlText | Should -Match 'DiskHealth'
+        $htmlText | Should -Match 'ping lost'
+        $htmlText | Should -Match '2026-12-20 14:32 UTC' -Because 'the title carries the run stamp the renderers would otherwise omit'
+        $mdText | Should -Match 'Uptime'
+        # UTF-8 without BOM.
+        $bytes = [System.IO.File]::ReadAllBytes($html)
+        ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) | Should -BeFalse
+    }
+
+    It 'sends the test payload through a mocked webhook and shapes the result' {
+        $cfg = [pscustomobject]@{
+            Notifiers = @([pscustomobject]@{ Type = 'webhook'; Url = 'https://example.invalid/hook' })
+        }
+        $outcome = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($c)
+            $payload = New-PSDKGuiTestAlertPayload
+            # Bare assignment mirrors the production SendTestAlert handler:
+            # Send-PSDKAlert comma-wraps its return, so @(call) would nest
+            # the result array one level and the row shaper would see the
+            # array (not the result objects) as a single notifier.
+            $out = Send-PSDKAlert -Results $payload.Results -Config $c -Title $payload.Title -Force
+            $lines = @(ConvertTo-PSDKGuiAlertStatusLines -AlertResults @($out))
+            [pscustomobject]@{
+                Count   = $out.Count
+                Success = [bool]$out[0].Success
+                Target  = [string]$out[0].Target
+                Lines   = $lines
+            }
+        } -ArgumentList @($cfg)
+        $outcome.Count | Should -Be 1
+        $outcome.Success | Should -BeTrue
+        # The webhook Target is host-only by contract (URLs may carry
+        # secret path segments).
+        $outcome.Target | Should -Be 'example.invalid'
+        @($outcome.Lines).Count | Should -Be 1
+        @($outcome.Lines)[0] | Should -Be 'webhook example.invalid: sent'
+        # The labeled payload reached the wire (the webhook body is a UTF-8
+        # byte array; decode before asserting, same as Notifiers.Tests).
+        @($script:M4Calls).Count | Should -Be 1
+        [string]$script:M4Calls[0].Uri | Should -Match 'example\.invalid'
+        $json = [System.Text.Encoding]::UTF8.GetString($script:M4Calls[0].Body) | ConvertFrom-Json
+        $json.title | Should -Be 'PSDiagKit test alert - not a real failure'
+        $json.source | Should -Be 'PSDiagKit'
+        @($json.checks).Count | Should -Be 1
+    }
+
+    It 'surfaces a notifier failure as a FAILED display line' {
+        $cfg = [pscustomobject]@{
+            Notifiers = @([pscustomobject]@{ Type = 'webhook'; Url = 'https://example.invalid/hook' })
+        }
+        $script:M4ThrowNext = [System.InvalidOperationException]::New('simulated transport failure')
+        $outcome = InModuleScope -ModuleName PSDiagKit -ScriptBlock {
+            param($c)
+            $payload = New-PSDKGuiTestAlertPayload
+            # Bare assignment: same comma-wrap trap as the success test
+            # above; @() at the shaper call site per the M2 convention.
+            $out = Send-PSDKAlert -Results $payload.Results -Config $c -Title $payload.Title -Force
+            @(ConvertTo-PSDKGuiAlertStatusLines -AlertResults @($out))
+        } -ArgumentList @($cfg)
+        $lines = @($outcome)
+        $lines.Count | Should -Be 1
+        # The engine wraps the caught message ('webhook request failed: ...')
+        # and masks secret-looking detail; ordinary text survives, so the
+        # display line keeps the failure readable.
+        $lines[0] | Should -Match 'webhook example\.invalid: FAILED - webhook request failed: simulated transport failure'
+    }
+
+    It 'history and test-alert controls resolve in the window XAML' {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+        $result = Invoke-PSDKGuiSTA -ScriptBlock {
+            param($path)
+            $ErrorActionPreference = 'Stop'
+            $text = [System.IO.File]::ReadAllText($path)
+            $window = [System.Windows.Markup.XamlReader]::Parse($text)
+            $missing = @()
+            foreach ($n in @(
+                'RefreshHistoryButton','HistoryStatusText','HistoryRunsList','HistoryEmptyText',
+                'HistoryDetailList','HistoryDetailEmptyText','HistoryFormatCombo','ExportRunButton',
+                'ExportStatusText','TestAlertButton','TestAlertStatusText'
+            )) {
+                if ($null -eq $window.FindName($n)) { $missing += $n }
+            }
+            $tabControl = $null
+            foreach ($child in $window.Content.Children) {
+                if ($child -is [System.Windows.Controls.TabControl]) { $tabControl = $child }
+            }
+            $headers = @()
+            foreach ($t in @($tabControl.Items)) {
+                if ($t -is [System.Windows.Controls.TabItem]) { $headers += [string]$t.Header }
+            }
+            [pscustomobject]@{
+                Missing   = $missing
+                Headers   = $headers
+                ExportOn  = [bool]$window.FindName('ExportRunButton').IsEnabled
+                AlertOn   = [bool]$window.FindName('TestAlertButton').IsEnabled
+            }
+        } -Arguments @($script:GuiXamlPath)
+        $r = @($result)[0]
+        @($r.Missing).Count | Should -Be 0
+        @($r.Headers) | Should -Be @('Dashboard','Settings','History')
+        $r.ExportOn | Should -BeFalse -Because 'no run is selected before the first browse load'
+        $r.AlertOn | Should -BeFalse -Because 'the saved config decides; wiring enables it when notifiers exist'
+    }
+}
